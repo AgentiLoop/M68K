@@ -1,0 +1,299 @@
+# M68K
+
+A Motorola 68000 CPU core in Swift, as a Swift package (library `M68K`). It
+contains no machine-specific code: a machine supplies its memory map through
+the `M68KBus` protocol and drives the CPU one instruction at a time. It was
+written for [MacMiga](https://github.com/AgentiLoop/MacMiga), an Amiga 500
+emulator for macOS, and is meant to be reused for other 68000 machines.
+
+## Requirements
+
+Swift 6 (tools version 6.0), macOS 13 or later.
+
+## Use it
+
+```swift
+dependencies: [
+    .package(url: "https://github.com/AgentiLoop/M68K.git", from: "1.0.0")
+],
+targets: [
+    .target(name: "MyMachine", dependencies: [.product(name: "M68K", package: "M68K")])
+]
+```
+
+```swift
+import M68K
+
+struct RAM: M68KBus {
+    var bytes = [UInt8](repeating: 0, count: 0x10000)
+    func readByte(at address: UInt32) throws -> UInt8 { bytes[Int(address & 0xFFFF)] }
+    mutating func writeByte(_ value: UInt8, at address: UInt32) throws { bytes[Int(address & 0xFFFF)] = value }
+    // readWord/readLong/writeWord/writeLong likewise (big-endian)
+}
+
+var bus = RAM()
+var cpu = MC68000()
+try cpu.reset(memory: &bus)               // SSP from 0, PC from 4
+let clocks = try cpu.step(memory: &bus)   // one instruction, its time in CPU clocks
+```
+
+## Overview
+
+- `M68KBus` is the protocol a machine implements for its memory map: big-endian
+  `readByte/Word/Long(at:)` and `writeByte/Word/Long(_:at:)`, all throwing,
+  and `resetDevices()`, which the RESET instruction calls (it does nothing
+  unless the machine implements it).
+- `MC68000` is a value type holding only CPU state. `reset(memory:)` loads SSP
+  and PC from addresses 0 and 4, `step(memory:)` executes one instruction and
+  `interrupt(level:memory:)` presents an autovectored interrupt; each takes the
+  bus as `inout`. The machine resets its own devices and decides when to
+  interrupt.
+- `step` returns the CPU clocks the instruction took (see "Instruction
+  timing"), and 0 while the CPU is stopped. An accepted interrupt takes
+  `MC68000.interruptClocks`, 44. The machine advances its own hardware by
+  those amounts.
+- After RESET the CPU executes the opcode it had already fetched, as a 68000's
+  prefetch does, even if the reset changed what is at that address.
+- The CPU checks word and long accesses for odd addresses itself, so a bus
+  needs no alignment rule. An error thrown by the bus stops `step` with the
+  CPU's registers unchanged.
+- The members are `@inlinable`, so a release build of the client compiles the
+  CPU specialized for its bus type.
+
+Not implemented: the 68010 and later (68030/68040 with MMU and FPU), the
+prefetch queue, and the placement in time of bus cycles inside an instruction.
+
+## Test
+
+```sh
+swift test
+```
+
+### Single-step tests
+
+The package has a second program, `M68KSingleStep`, which runs the core against
+the two sets of the SingleStepTests project. A test is one instruction with the
+registers and memory before and after, and the number of clocks it takes.
+
+| Set | Files | Tests | Made with |
+| --- | --- | --- | --- |
+| `github.com/SingleStepTests/680x0`, folder `68000/v1` | 124 `.json.gz` (about 190 MB) | 1,000,060 | a reference emulator |
+| `github.com/SingleStepTests/m68000`, folder `v1` | 127 `.json.bin` (about 130 MB) | 317,500 | "the microcoded core in MAME", in its README's words |
+
+Neither is in this repository, and neither was measured on a 68000.
+
+```sh
+swift run -c release M68KSingleStep 68000/v1
+swift run -c release M68KSingleStep m68000/v1
+swift run -c release M68KSingleStep --show 5 68000/v1/ASR.b.json.gz
+```
+
+A test passes when all registers, SR, PC and every listed byte of memory match
+and nothing else was written. The bus cycles and the prefetch queue are not
+compared; the core models neither. The clocks are compared and counted apart;
+they do not make a test fail. `--show N` lists the first N failures of each
+file, `--address-errors` lists those among the address-error tests, `--clocks`
+lists the tests whose time differs, and `--only TEXT` runs the tests whose name
+contains TEXT. The second set records as PC the address of the next prefetch;
+the program subtracts 4 to get the address of the next instruction.
+
+Result on November 25, 2026:
+
+| | 680x0 set | m68000 set |
+| --- | --- | --- |
+| Tests without an address error | 821,973 | 261,894 |
+| of those, passing | 813,220 | 260,338 |
+| of those, failing | 8,753 | 1,556 |
+| of those, with a different time | 2,601 | 0 |
+| Tests with an address error | 178,087 | 55,606 |
+| of those, matching exactly | 54,524 | 24,061 |
+| of those, matching except inside the exception frame | 63,120 | 16,251 |
+| of those, differing elsewhere too | 60,443 | 15,294 |
+
+The two sets disagree with each other, so no core can pass both. Where they
+disagree M68K follows Motorola's manuals, and where the manuals call a
+result undefined or give no figure, the m68000 set, because its generator
+works at the level of the 68000's microcode.
+
+The 8,753 failures against the 680x0 set:
+
+- 3,736 are ASR by a register count larger than the operand's width, on a
+  negative operand. That set expects C and X clear; M68K sets them, because
+  every bit shifted out is a copy of the sign bit (Programmer's Reference
+  Manual, ASR: "The carry bit receives the last bit shifted out of the
+  operand"). The m68000 set expects the same as M68K.
+- 4,693 are DIVU and DIVS with an overflow. N and Z are documented as
+  undefined; that set leaves them as they were, the m68000 set has N set and Z
+  clear, and so does M68K.
+- 321 are CHK without a trap and with N set beforehand. N is documented as
+  undefined; that set leaves it, the m68000 set clears it, and so does M68K.
+- 2 are ASL.B tests whose expected result changes all 32 bits of the register,
+  which a byte shift cannot do.
+- 1 is that set's only division by zero, a DIVU. Its expected stacked PC is the
+  instruction's own address; M68K stacks the next instruction's, as it does
+  for CHK, where the set agrees. The m68000 set has no division by zero.
+
+The 2,601 different times against the 680x0 set: 731 are ADDQ.L and SUBQ.L to
+an address register (6 clocks there; 8 in the User's Manual's table 8-5, the
+m68000 set and M68K), 1,265 are DIVS whose overflow shows only after the
+division (16 or 18 there, plus the operand), and 605 are CHK traps (40 there,
+38 in the m68000 set, when the register is negative and bound − register
+overflows 16 bits).
+
+The 1,556 failures against the m68000 set:
+
+- 1,230 are STOP in supervisor mode and differ only in PC: the set's value is
+  4 lower than its convention gives for every other instruction, which I take
+  to mean that a stopped 68000 has not fetched ahead. M68K's PC is the
+  address after STOP's two words.
+- 326 are LINK A7. That set pushes A7 as it was before the instruction;
+  M68K and the 680x0 set push A7 − 4, the value after the decrement, which
+  is the order the Programmer's Reference Manual gives ("SP – 4 → SP; An →
+  (SP)"). Not resolved.
+
+The address-error tests that differ outside the frame do so in what the faulting
+instruction had already changed, for example An after `-(An)` and SR. Inside
+the frame, in the seven files of the 680x0 set I looked at, the difference is
+the stacked PC. The time of an address error is a flat 50 clocks in M68K; in
+the m68000 set's TST.W, CLR.L, ADD.L and MOVEM.W files it is 58 to 72, longer by
+the time the instruction had already run, so most of those times differ
+(133,714 and 48,739 tests). The address-error handling was not changed in this
+round.
+
+Running the sets found these faults, now fixed and covered by unit tests:
+
+- ABCD could stop the emulator with a Swift arithmetic trap for some operands
+  that are not valid BCD (the ABCD file ended with signal 5 before the fix),
+  and SBCD and NBCD gave different results from the sets for such operands
+  (7,052 tests).
+- CHK took its exception with An as it was before `(An)+` or `-(An)`.
+- A division by zero left N, Z, V and C as they were in the stacked SR; they are
+  now clear, as the 680x0 set's one such test expects. It also keeps An as `(An)+` or
+  `-(An)` left it, which is by analogy with CHK: neither set has a test of that.
+- A jump to an odd address took its address error one step late, and JSR had
+  pushed the return address by then.
+- The address-error frame held only 24 bits of the access address and none of
+  the opcode bits in its first word.
+- A division that overflowed left N and Z as they were.
+
+### Instruction timing
+
+`step` returns the time of each instruction in CPU clocks. The figures are
+those of tables 8-1 to 8-14 of the MC68000 User's Manual: 4 clocks for each bus
+cycle of an operand or extension word, and the instruction's own time on top.
+In four places both test sets have a different figure from the printed table,
+and M68K uses theirs:
+
+| Instruction | Table | Both sets and M68K |
+| --- | --- | --- |
+| ADDQ.W to an address register | 4 | 8 |
+| ANDI.L to a data register | 14 | 16 |
+| TAS on memory | 14 + operand | 10 + operand |
+| BTST with an immediate operand | 8 | 10 |
+
+Where the time depends on the data it is computed from the data:
+
+- shifts and rotates take 2 clocks per bit;
+- BCHG, BSET and BCLR on a data register take 2 clocks less for a bit below 16;
+- MULU takes 38 clocks and 2 for each 1 in the source, MULS 38 and 2 for each
+  change between neighbouring bits of the source with a 0 appended below it;
+- DIVU takes 10 clocks on overflow and 76 to 136 otherwise, DIVS 16 or 18 on an
+  overflow seen at once and 120 to 156 otherwise (the table gives only the
+  maxima, 140 and 158). The rule is Jorge Cwik's description of the 68000's
+  division as I remember it, not taken from a source in front of me; it gives
+  the m68000 set's time in all 3,064 of its DIVU and DIVS tests without an
+  address error;
+- MOVEM takes 4 clocks per word moved;
+- a trap takes 34 clocks, a division by zero 38 and CHK 38 or 40 plus the
+  operand, an interrupt 44 and an address error 50.
+
+All 261,894 tests of the m68000 set without an address error have the time
+M68K returns, and 819,372 of the 821,973 of the 680x0 set (the other 2,601
+are listed above). What is not modelled: where inside an instruction each bus
+cycle falls, the time of an address error beyond the flat 50 clocks, and wait
+states, which belong to the machine.
+
+The package's tests, 89 of them, use no machine-specific code. Most run on
+`TestBus`, a memory map made for them: 2 MiB of RAM at `$000000`, 256 KiB of
+read-only ROM at `$FC0000`, and a hole in between where every access throws.
+Nine more tests run on a 64 KiB RAM bus (reset, a program with a loop and a
+subroutine, STOP ended by an interrupt, the address-error frame, illegal and
+TRAP vectors, the RESET instruction: the device reset, the kept prefetch,
+privilege, and an interrupt discarding the prefetch, and trace: after an
+ordinary instruction, not after the one that sets T or an illegal instruction,
+after TRAP, and ending STOP). Seven tests check the time of about 125
+instructions. MacMiga tests the CPU's use in the Amiga machine (interrupts,
+STOP, and power-on and reset through the ROM overlay) in its own test target.
+
+## CPU subset
+
+`Sources/M68K/MC68000.swift` implements D0–D7, A0–A7, banked
+user/supervisor stack pointers, status bits, and external reset-vector loading.
+The supported instructions are MOVE.B/W/L, MOVEA.W/L, LEA, PEA, JMP, JSR,
+MOVEQ, ADD/ADDA/ADDQ/ADDI/ADDX, SUB/SUBA/SUBQ/SUBI/SUBX, CMP/CMPA/CMPI/CMPM,
+NEG/NEGX/CLR/NOT/TST/TAS, AND/OR/EOR and their immediate forms (including to
+CCR/SR), BTST/BCHG/BCLR/BSET, ASL/ASR/LSL/LSR/ROL/ROR/ROXL/ROXR (register and
+memory), MULU/MULS/DIVU/DIVS, SWAP, EXT, EXG, MOVEM, MOVE to/from SR and CCR,
+MOVE USP, LINK/UNLK, Scc, DBcc, Bcc/BRA/BSR, RTS, RTR, RTE, TRAP, TRAPV, RESET
+(resets the devices on the bus), STOP, NOP, ABCD/SBCD/NBCD (for operands that are not valid BCD, and for the
+undocumented N and V, the results are those of the single-step test set; see
+"Single-step tests"), CHK.W (trap 6 if the register is negative or above the
+bound; N set for a negative register and clear otherwise, Z/V/C cleared) and
+MOVEP.W/.L. This completes the 68000 instruction set;
+unassigned encodings and invalid addressing modes take the illegal-instruction
+exception (vector 4, stacked PC = the opcode's address), as on hardware. Setting
+`cpu.stopsOnIllegalInstruction = true` makes `step` throw
+`CPUError.unsupportedInstruction` instead, which the decoder tests use.
+MOVE supports register direct,
+indirect, postincrement, predecrement, displacement, brief indexed, absolute,
+PC-relative source, and immediate source addressing. LEA, JMP, and JSR accept
+only control addressing modes and preserve condition codes. ADD and SUB set
+X, N, Z, V, and C; address-register destinations (ADDA/SUBA and ADDQ/SUBQ to
+An) use all 32 bits and leave flags unchanged. ADDX/SUBX/NEGX only clear Z.
+Compares set N, Z, V, and C and leave X unchanged; CMPA compares all 32 bits
+with a sign-extended word source. DBcc decrements only
+the low word of Dn and leaves flags unchanged.
+DIVU/DIVS overflow leaves the register unchanged, sets V and N and clears C and
+Z (N and Z are documented as undefined; these are the m68000 test set's
+values). A division by zero stacks SR with N, Z, V and
+C clear. CHK and the divisions take their exception after `(An)+` or `-(An)`
+has changed An.
+Branches support byte and word displacements. Unsupported opcodes throw an
+opcode/address diagnostic.
+
+Exceptions: TRAP #n, TRAPV, privilege violation, divide by zero, ILLEGAL, line A,
+line F, and MOVEC (68010+, executed by system software to detect the CPU) are processed
+the 68000 way: SR and the return PC are pushed on the supervisor stack and the
+CPU jumps through the vector table.
+
+Autovectored interrupts (`interrupt(level:memory:)`) are accepted at level 7 or
+above the SR mask: SR and PC are stacked, the mask is raised and STOP ends.
+Level 7 is treated as level-sensitive (real hardware: edge-triggered).
+
+Each instruction is executed in one step and its time is returned (see
+"Instruction timing"); the bus cycles inside it are not placed in time. The
+prefetch is absent. Trace: an instruction that starts with SR's T bit set is
+followed by the trace exception (vector 9, 34 clocks, the next instruction's
+address stacked); it also follows TRAP, TRAPV, CHK and a division by zero, and
+ends STOP, but not an illegal instruction, line A/F, a privilege violation or an
+address error. `cpu.stopsBeforeTrace = true` leaves it out, as the single-step
+test sets record their results. A word or long access to an odd address takes the address-error
+exception: vector 3 with the 14-byte group 0 frame (access type and function
+code, with the opcode's upper 11 bits above them; all 32 bits of the access
+address; opcode; SR; PC). A jump, branch or return to an odd address takes it
+in the same step, as the 68000 fetches from the target before the instruction
+ends; JSR pushes no return address in that case. The stacked PC is the branch's
+address + 2 for Bcc, BRA and BSR, the odd address for other fetch faults,
+otherwise the instruction address + 2 (hardware
+stacks 2–10 bytes past it). Both were needed by a cracked Amiga disk of Super
+Cars (1990), which still runs Rob Northen's Copylock code: it decrypts itself
+one instruction at a time from the trace handler, then branches to an odd
+address on purpose and adds up its own code as far as the stacked PC to find
+where to go on. A fault while writing that frame stops emulation instead of
+halting the CPU. Setting `cpu.stopsOnAddressError = true` throws
+`CPUError.addressError` instead, as the fault-preservation tests do. The core
+has no bus-error exception: an error thrown by the bus is rethrown from `step`.
+
+## License
+
+M68K is released under the MIT License; see [LICENSE](LICENSE).
