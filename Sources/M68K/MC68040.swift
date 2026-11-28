@@ -154,8 +154,13 @@ public struct MC68040: Equatable, Sendable {
                 let low = try memory.readAlignedWord(at: base &+ 2)
                 target = UInt32(high) << 16 | UInt32(low)
                 next.programCounter = base &+ 4
+            } else if mode == 6 || (mode == 7 && register == 3) {
+                // (d8,An,Xn)/(d8,PC,Xn) brief and full 68020+ formats, including memory indirection.
+                var cursor = base
+                target = try indexedAddress(base: mode == 6 ? self[address: register] : base, cursor: &cursor,
+                                            opcode: opcode, memory: &memory)
+                next.programCounter = cursor
             } else {
-                // Indexed modes remain unsupported, not interpreted as 68000 indexes.
                 throw CPUError.unsupportedInstruction(opcode: opcode, address: programCounter)
             }
             if opcode & 0xF1C0 == 0x41C0 {
