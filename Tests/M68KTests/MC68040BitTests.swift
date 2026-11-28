@@ -55,7 +55,9 @@ import M68K
                 #expect(cpu == before)
                 #expect(bus.reads.count == fail)
             }
-            for ea: UInt16 in 8..<64 {
+            // Only An (MOVEP for dynamic forms) and out-of-range mode-7 encodings remain invalid.
+            for ea: UInt16 in 8..<64 where (8..<16).contains(ea) || ea > (opcode & 0xC0 == 0 ? (opcode & 0x100 != 0 ? 0x3C : 0x3B) : 0x39) {
+                if opcode & 0x100 != 0 && (8..<16).contains(ea) { continue }
                 var cpu = MC68040()
                 cpu.programCounter = 0x100
                 let before = cpu

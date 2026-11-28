@@ -63,3 +63,21 @@ private func runShift(_ words: [UInt16], _ setup: (inout MC68040, inout TestBus)
     (cpu, _) = try runShift([0xE8C0, 0x0000]) { cpu, _ in cpu[data: 0] = 0 }
     #expect(cpu.statusRegister & 0xF == 4)
 }
+
+@Test func mc68040MemoryBitOperations() throws {
+    // BCLR #5,($54,A2) (Quadra 700 ROM at $485E): bit number is mod 8 for memory.
+    var (cpu, bus) = try runShift([0x08AA, 0x0005, 0x0054]) { cpu, bus in cpu[address: 2] = 0x2000; bus.ram[0x2054] = 0xFF }
+    #expect(bus.ram[0x2054] == 0xDF && cpu.statusRegister & 4 == 0 && cpu.programCounter == 0x1006)
+    // BTST #13,(A0) tests bit 5 of the byte.
+    (cpu, _) = try runShift([0x0810, 0x000D]) { cpu, bus in cpu[address: 0] = 0x2000; bus.ram[0x2000] = 0 }
+    #expect(cpu.statusRegister & 4 == 4)
+    // BSET D1,(A0)+ / BCHG D1,-(A0).
+    (cpu, bus) = try runShift([0x03D8]) { cpu, _ in cpu[address: 0] = 0x2000; cpu[data: 1] = 9 }
+    #expect(bus.ram[0x2000] == 0x02 && cpu[address: 0] == 0x2001)
+    (cpu, bus) = try runShift([0x0360]) { cpu, bus in cpu[address: 0] = 0x2001; cpu[data: 1] = 0; bus.ram[0x2000] = 1 }
+    #expect(bus.ram[0x2000] == 0 && cpu[address: 0] == 0x2000)
+    // BTST D1,#imm is legal; BSET #n,#imm is not.
+    (cpu, _) = try runShift([0x033C, 0x0080]) { cpu, _ in cpu[data: 1] = 7 }
+    #expect(cpu.statusRegister & 4 == 0 && cpu.programCounter == 0x1004)
+    #expect(throws: CPUError.unsupportedInstruction(opcode: 0x08FC, address: 0x1000)) { _ = try runShift([0x08FC, 0, 0]) }
+}

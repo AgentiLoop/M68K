@@ -425,25 +425,35 @@ public struct MC68040: Equatable, Sendable {
                 next[data: dn] = (next[data: dn] & ~mask) | result
             }
             next.programCounter = cursor
-        case _ where opcode & 0xFF38 == 0x0800 || opcode & 0xF138 == 0x0100:
-            // Register-destination BTST/BCHG/BCLR/BSET (M68000PRM).
-            let bitNumber: UInt32
-            if opcode & 0x0100 == 0 {
-                bitNumber = UInt32(try memory.readAlignedWord(at: base))
-                next.programCounter = base &+ 2
-            } else {
-                bitNumber = self[data: Int((opcode >> 9) & 7)]
+        case _ where (opcode & 0xFF00 == 0x0800 || opcode & 0xF100 == 0x0100) && opcode & 0x0038 != 0x0008:
+            // BTST/BCHG/BCLR/BSET on Dn (bit mod 32) or memory bytes (bit mod 8) (M68000PRM).
+            let mode = Int((opcode >> 3) & 7), register = Int(opcode & 7)
+            let dynamic = opcode & 0x0100 != 0
+            let operation = (opcode >> 6) & 3
+            let highestSpecial = operation == 0 ? (dynamic ? 4 : 3) : 1
+            guard mode != 7 || register <= highestSpecial else {
+                throw CPUError.unsupportedInstruction(opcode: opcode, address: programCounter)
             }
-            let register = Int(opcode & 7)
-            let mask = UInt32(1) << (bitNumber & 31)
-            let original = self[data: register]
-            next.status = (status & ~4) | (original & mask == 0 ? 4 : 0)
-            switch (opcode >> 6) & 3 {
-            case 1: next[data: register] = original ^ mask
-            case 2: next[data: register] = original & ~mask
-            case 3: next[data: register] = original | mask
+            var cursor = base
+            let bitNumber: UInt32
+            if dynamic {
+                bitNumber = self[data: Int((opcode >> 9) & 7)]
+            } else {
+                bitNumber = UInt32(try memory.readAlignedWord(at: base))
+                cursor = base &+ 2
+            }
+            let size = mode == 0 ? 4 : 1
+            let ea = try next.operand(mode: mode, register: register, size: size, cursor: &cursor, opcode: opcode, memory: &memory)
+            let mask = UInt32(1) << (bitNumber & (mode == 0 ? 31 : 7))
+            let original = try next.read(ea, size: size, memory: &memory)
+            next.status = (next.status & ~4) | (original & mask == 0 ? 4 : 0)
+            switch operation {
+            case 1: try next.write(original ^ mask, to: ea, size: size, memory: &memory)
+            case 2: try next.write(original & ~mask, to: ea, size: size, memory: &memory)
+            case 3: try next.write(original | mask, to: ea, size: size, memory: &memory)
             default: break
             }
+            next.programCounter = cursor
         case _ where [UInt16(0x0000), 0x0200, 0x0400, 0x0600, 0x0A00, 0x0C00].contains(opcode & 0xFF00)
             && opcode & 0x00C0 != 0x00C0:
             // ORI/ANDI/SUBI/ADDI/EORI/CMPI, including ORI/ANDI/EORI to CCR/SR (M68000PRM).
