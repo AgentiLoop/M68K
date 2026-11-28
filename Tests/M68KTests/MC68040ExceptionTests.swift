@@ -184,6 +184,139 @@ import M68K
         }
     }
 }
+@Test func mc68040MoveToSRImmediateAllValuesAndWrap() throws {
+    for mode: UInt16 in [0x2000, 0x3000] {
+        for value in UInt32(0)...0xFFFF {
+            var cpu = exception040CPU(status: mode | 0x071F)
+            cpu.programCounter = 0xFFFF_FFFE
+            var bus = Exception040Bus()
+            bus.putWord(0x46FC, at: cpu.programCounter)
+            bus.putWord(UInt16(value), at: 0)
+            var expected = cpu
+            expected.programCounter = 2
+            expected.statusRegister = UInt16(value)
+            try cpu.step(memory: &bus)
+            #expect(cpu == expected)
+            #expect(cpu.statusRegister == UInt16(value) & 0xF71F)
+            #expect(bus.accesses.map(\.address) == [0xFFFF_FFFE, 0])
+            if value & 0xC000 != 0 {
+                #expect(throws: MC68040.ExecutionError.traceNotImplemented) { try cpu.step(memory: &bus) }
+                #expect(cpu == expected)
+                #expect(bus.accesses.count == 2)
+            }
+        }
+    }
+}
+
+@Test func mc68040MoveToSRSourceModesBanksAndFaults() throws {
+    for mode: UInt16 in [0x2000, 0x3000] {
+        for value: UInt16 in [0, 0x1015, 0x271F, 0x3000, 0xFFFF] {
+            for register in 0..<8 {
+                for origin: UInt32 in [0, 1, 0x8123_4500, 0x8123_4501, 0xFFFF_FFFF] {
+                    let forms: [(UInt16, [UInt16], UInt32?, Int)] = [
+                        (UInt16(register), [], nil, 0),
+                        (0x10 | UInt16(register), [], origin, 0),
+                        (0x18 | UInt16(register), [], origin, 2),
+                        (0x20 | UInt16(register), [], origin &- 2, -2),
+                        (0x28 | UInt16(register), [0x8000], origin &- 0x8000, 0),
+                        (0x28 | UInt16(register), [0x7FFF], origin &+ 0x7FFF, 0),
+                        (0x38, [0x8001], 0xFFFF_8001, 0),
+                        (0x39, [0xFEDC, 0xBA99], 0xFEDC_BA99, 0),
+                        (0x3A, [0x8000], 0x407F_8102, 0),
+                        (0x3C, [value], nil, 0)
+                    ]
+                    for (ea, extensions, address, update) in forms {
+                        var initial = exception040CPU(status: mode | 0x071F)
+                        initial[address: register] = origin
+                        initial[data: register] = 0xABCD_0000 | UInt32(value)
+                        var setup = Exception040Bus()
+                        setup.putWord(0x46C0 | ea, at: initial.programCounter)
+                        for (index, word) in extensions.enumerated() {
+                            setup.putWord(word, at: initial.programCounter &+ UInt32(2 + index * 2))
+                        }
+                        if let address { setup.putWord(value, at: address) }
+                        var expected = initial
+                        expected[address: register] = origin &+ UInt32(bitPattern: Int32(update))
+                        expected.statusRegister = value
+                        expected.programCounter &+= UInt32(2 + extensions.count * 2)
+                        var cpu = initial
+                        var bus = setup
+                        try cpu.step(memory: &bus)
+                        #expect(cpu == expected)
+                        #expect(bus.bytes == setup.bytes)
+                        #expect(bus.accesses.allSatisfy { !$0.write })
+                        let reads = 1 + extensions.count + (address == nil ? 0 : address! & 1 == 0 ? 1 : 2)
+                        #expect(bus.accesses.count == reads)
+                        for fail in 1...reads {
+                            var failingCPU = initial
+                            var failingBus = setup
+                            failingBus.failOnAccess = fail
+                            #expect(throws: Exception040Bus.Fault.access) { try failingCPU.step(memory: &failingBus) }
+                            #expect(failingCPU == initial)
+                            #expect(failingBus.bytes == setup.bytes)
+                            #expect(failingBus.accesses.count == fail)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Test func mc68040MoveToSRPrivilegeFaultsBeforeSourceAccess() throws {
+    let sources: [UInt16] = Array(0...7) + Array(0x10...0x2F) + [0x38, 0x39, 0x3A, 0x3C]
+    for ea in sources {
+        for mode: UInt16 in [0, 0x1000] {
+            var initial = exception040CPU(status: mode | 0x071F)
+            initial.programCounter = 0xFFFF_FFFE
+            var setup = Exception040Bus()
+            setup.putWord(0x46C0 | ea, at: initial.programCounter)
+            setup.putLong(0x9000_0100, at: initial.vectorBaseRegister &+ 32)
+            var expected = initial
+            expected.statusRegister |= 0x2000
+            expected[address: 7] &-= 8
+            expected.programCounter = 0x9000_0100
+            var cpu = initial
+            var reference = setup
+            try cpu.step(memory: &reference)
+            #expect(cpu == expected)
+            #expect(reference.peek(cpu[address: 7], size: 2) == UInt32(initial.statusRegister))
+            #expect(reference.peek(cpu[address: 7] &+ 2, size: 4) == initial.programCounter)
+            #expect(reference.peek(cpu[address: 7] &+ 6, size: 2) == 32)
+            #expect(reference.accesses.filter { !$0.write }.map(\.address) == [initial.programCounter, initial.vectorBaseRegister &+ 32])
+            for fail in 1...reference.accesses.count {
+                cpu = initial
+                var bus = setup
+                bus.failOnAccess = fail
+                #expect(throws: Exception040Bus.Fault.access) { try cpu.step(memory: &bus) }
+                #expect(cpu == initial)
+                var expectedBytes = setup.bytes
+                for access in reference.accesses.prefix(fail - 1) where access.write {
+                    for byte in 0..<access.size {
+                        let address = access.address &+ UInt32(byte)
+                        expectedBytes[address] = reference.bytes[address]
+                    }
+                }
+                #expect(bus.bytes == expectedBytes)
+            }
+        }
+    }
+}
+
+@Test func mc68040MoveToSRUnsupportedModesDoNotReadOperands() throws {
+    // Indexed modes are still outside this subset; An and mode-7 registers 5–7 are invalid.
+    for ea: UInt16 in Array(8...15) + Array(0x30...0x37) + [0x3B, 0x3D, 0x3E, 0x3F] {
+        var cpu = exception040CPU(status: 0x2700)
+        let before = cpu
+        var bus = Exception040Bus()
+        bus.putWord(0x46C0 | ea, at: cpu.programCounter)
+        #expect(throws: CPUError.unsupportedInstruction(opcode: 0x46C0 | ea, address: cpu.programCounter)) { try cpu.step(memory: &bus) }
+        #expect(cpu == before)
+        #expect(bus.accesses.count == 1)
+    }
+}
+
+
 
 private func exception040CPU(status: UInt16) -> MC68040 {
     var cpu = MC68040()
