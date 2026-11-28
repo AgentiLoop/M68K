@@ -1,0 +1,4 @@
+- CPU core lives in ../M68K (separate git repo, SwiftPM path dependency).
+- Full tests: MACCLASSIC_TEST_ROM="$PWD/ROM/1990-10 - A49F9914 - Mac Classic.rom" MACCLASSIC_QUADRA_ROM="$PWD/ROM/1991-10 - 420DBFF3 - Quadra 700&900 & PB140&170.ROM" swift test -c release
+- Quadra headless benchmark: .build/release/MacClassicProbe "<Quadra ROM>" 150000000 --machine quadra700 --disk IMG/macos755-quadra700.img (needs ~12M instr/s for real time; was 12.2M/s, 25M/s after Nov 2026 perf work).
+- MC68040 must stay trivially copyable (execute copies self per instruction): no arrays/class refs as stored properties.
