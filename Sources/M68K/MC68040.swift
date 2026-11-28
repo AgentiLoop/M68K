@@ -101,6 +101,21 @@ public struct MC68040: Equatable, Sendable {
         self[address: 7] = stack
     }
 
+    /// Six-word format $2 frame: SR, next PC, format/vector, then the instruction address
+    /// (MC68040UM 8.4.2; divide by zero, CHK, TRAPcc, TRAPV, trace).
+    @inlinable mutating func enterFormat2Exception<Bus: M68KBus>(vector: UInt16, savedPC: UInt32, instructionAddress: UInt32,
+                                                                memory: inout Bus) throws {
+        let savedStatus = status
+        status = (status | 0x2000) & ~0xC000
+        let stack = self[address: 7] &- 12
+        try Self.writeOperandWord(savedStatus, at: stack, memory: &memory)
+        try Self.writeOperandLong(savedPC, at: stack &+ 2, memory: &memory)
+        try Self.writeOperandWord(0x2000 | vector * 4, at: stack &+ 6, memory: &memory)
+        try Self.writeOperandLong(instructionAddress, at: stack &+ 8, memory: &memory)
+        programCounter = try Self.readOperandLong(at: vectorBaseRegister &+ UInt32(vector) * 4, memory: &memory)
+        self[address: 7] = stack
+    }
+
     @inlinable static func readOperandWord<Bus: M68KBus>(at address: UInt32, memory: inout Bus) throws -> UInt16 {
         if address & 1 == 0 { return try memory.readWord(at: address) }
         let high = try memory.readByte(at: address)
@@ -223,8 +238,9 @@ public struct MC68040: Equatable, Sendable {
                 let restoredStatus = try Self.readOperandWord(at: stack, memory: &memory)
                 let restoredPC = try Self.readOperandLong(at: stack &+ 2, memory: &memory)
                 let format = try Self.readOperandWord(at: stack &+ 6, memory: &memory) >> 12
-                guard format == 0 else { throw ExecutionError.stackFrameNotImplemented(format: format) }
-                next[address: 7] = stack &+ 8
+                // Format 0 (four-word), 2 and 3 (six-word) frames (MC68040UM 8.4).
+                guard [0, 2, 3].contains(format) else { throw ExecutionError.stackFrameNotImplemented(format: format) }
+                next[address: 7] = stack &+ (format == 0 ? 8 : 12)
                 next.statusRegister = restoredStatus
                 next.programCounter = restoredPC
             } else {
@@ -362,6 +378,107 @@ public struct MC68040: Equatable, Sendable {
             next.status &= 0xFFF0
             if value == 0 { next.status |= 4 }
             if value & 0x8000_0000 != 0 { next.status |= 8 }
+        case _ where opcode & 0xB0C0 == 0x80C0 || opcode & 0xFF80 == 0x4C00:
+            // MULU/MULS.W, DIVU/DIVS.W and the 32-bit MULx.L/DIVx.L forms (M68000PRM).
+            let mode = Int((opcode >> 3) & 7), register = Int(opcode & 7)
+            guard mode != 1, mode != 7 || register <= 4 else {
+                throw CPUError.unsupportedInstruction(opcode: opcode, address: programCounter)
+            }
+            var cursor = base
+            let long = opcode & 0xF000 == 0x4000
+            var word: UInt16 = 0
+            if long {
+                word = try memory.readAlignedWord(at: base)
+                cursor = base &+ 2
+                guard word & 0x83F8 == 0 else { throw CPUError.unsupportedInstruction(opcode: opcode, address: programCounter) }
+            }
+            let ea = try next.operand(mode: mode, register: register, size: long ? 4 : 2, cursor: &cursor, opcode: opcode, memory: &memory)
+            let source = try next.read(ea, size: long ? 4 : 2, memory: &memory)
+            let multiply = long ? opcode & 0x40 == 0 : opcode & 0xF000 == 0xC000
+            let signed = long ? word & 0x0800 != 0 : opcode & 0x0100 != 0
+            next.status &= 0xFFF0
+            if multiply {
+                if long {
+                    let dl = Int((word >> 12) & 7), dh = Int(word & 7)
+                    let product: UInt64 = signed
+                        ? UInt64(bitPattern: Int64(Int32(bitPattern: next[data: dl])) * Int64(Int32(bitPattern: source)))
+                        : UInt64(next[data: dl]) * UInt64(source)
+                    let low = UInt32(truncatingIfNeeded: product)
+                    if word & 0x0400 != 0 {
+                        next[data: dh] = UInt32(truncatingIfNeeded: product >> 32)
+                        next[data: dl] = low
+                        if product == 0 { next.status |= 4 }
+                        if product >> 63 != 0 { next.status |= 8 }
+                    } else {
+                        next[data: dl] = low
+                        let overflow = signed ? Int64(bitPattern: product) != Int64(Int32(bitPattern: low)) : product >> 32 != 0
+                        if overflow { next.status |= 2 }
+                        if low == 0 { next.status |= 4 }
+                        if low & 0x8000_0000 != 0 { next.status |= 8 }
+                    }
+                } else {
+                    let dn = Int((opcode >> 9) & 7)
+                    let product: UInt32 = signed
+                        ? UInt32(bitPattern: Int32(Int16(bitPattern: UInt16(truncatingIfNeeded: next[data: dn]))) * Int32(Int16(bitPattern: UInt16(source))))
+                        : (next[data: dn] & 0xFFFF) * source
+                    next[data: dn] = product
+                    if product == 0 { next.status |= 4 }
+                    if product & 0x8000_0000 != 0 { next.status |= 8 }
+                }
+                next.programCounter = cursor
+                break
+            }
+            if source == 0 {
+                next.programCounter = cursor
+                try next.enterFormat2Exception(vector: 5, savedPC: cursor, instructionAddress: programCounter, memory: &memory)
+                break
+            }
+            if long {
+                let dq = Int((word >> 12) & 7), dr = Int(word & 7)
+                let wide = word & 0x0400 != 0
+                if signed {
+                    let dividend = wide ? Int64(bitPattern: UInt64(next[data: dr]) << 32 | UInt64(next[data: dq])) : Int64(Int32(bitPattern: next[data: dq]))
+                    let divisor = Int64(Int32(bitPattern: source))
+                    if dividend == Int64.min && divisor == -1 { next.status |= 2 } else {
+                        let quotient = dividend / divisor, remainder = dividend % divisor
+                        if quotient < Int64(Int32.min) || quotient > Int64(Int32.max) { next.status |= 2 } else {
+                            if dr != dq { next[data: dr] = UInt32(truncatingIfNeeded: remainder) }
+                            next[data: dq] = UInt32(truncatingIfNeeded: quotient)
+                            if quotient == 0 { next.status |= 4 }
+                            if quotient < 0 { next.status |= 8 }
+                        }
+                    }
+                } else {
+                    let dividend = wide ? UInt64(next[data: dr]) << 32 | UInt64(next[data: dq]) : UInt64(next[data: dq])
+                    let quotient = dividend / UInt64(source), remainder = dividend % UInt64(source)
+                    if quotient > UInt64(UInt32.max) { next.status |= 2 } else {
+                        if dr != dq { next[data: dr] = UInt32(remainder) }
+                        next[data: dq] = UInt32(quotient)
+                        if quotient == 0 { next.status |= 4 }
+                        if quotient & 0x8000_0000 != 0 { next.status |= 8 }
+                    }
+                }
+            } else {
+                let dn = Int((opcode >> 9) & 7)
+                if signed {
+                    let dividend = Int64(Int32(bitPattern: next[data: dn]))
+                    let divisor = Int64(Int16(bitPattern: UInt16(source)))
+                    let quotient = dividend / divisor, remainder = dividend % divisor
+                    if quotient < -32768 || quotient > 32767 { next.status |= 2 } else {
+                        next[data: dn] = UInt32(UInt16(truncatingIfNeeded: remainder)) << 16 | UInt32(UInt16(truncatingIfNeeded: quotient))
+                        if quotient == 0 { next.status |= 4 }
+                        if quotient < 0 { next.status |= 8 }
+                    }
+                } else {
+                    let quotient = next[data: dn] / source, remainder = next[data: dn] % source
+                    if quotient > 0xFFFF { next.status |= 2 } else {
+                        next[data: dn] = remainder << 16 | quotient
+                        if quotient == 0 { next.status |= 4 }
+                        if quotient & 0x8000 != 0 { next.status |= 8 }
+                    }
+                }
+            }
+            next.programCounter = cursor
         case _ where [UInt16(0x8000), 0x9000, 0xB000, 0xC000, 0xD000].contains(opcode & 0xF000):
             // OR/SUB/CMP/EOR/AND/ADD and SUBA/CMPA/ADDA, all addressing modes (M68000PRM).
             // DIV/MUL, ADDX/SUBX, CMPM, ABCD/SBCD, EXG and PACK/UNPK remain unsupported.

@@ -370,6 +370,8 @@ private func check040Arithmetic(_ initial: MC68040, opcode: UInt16, bits: Int, s
             let addressForm = opmode & 3 == 3, toEA = opmode >= 4 && !addressForm
             let logical = operation == 0x8000 || operation == 0xC000 || (operation == 0xB000 && toEA)
             let byte = !addressForm && opmode & 3 == 0
+            // MULx.W/DIVx.W ($8/$C opmodes 3 and 7) are decoded separately.
+            if (operation == 0x8000 || operation == 0xC000) && addressForm && (mode != 1 && (mode != 7 || register <= 4)) { continue }
             let invalid = (addressForm && (operation == 0x8000 || operation == 0xC000))
                 || (mode == 7 && register > (toEA ? 1 : 4)) || (toEA && mode == 1)
                 || (toEA && mode == 0 && operation != 0xB000) || (mode == 1 && (byte || logical))

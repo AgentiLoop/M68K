@@ -113,7 +113,7 @@ import M68K
             }
         }
     }
-    for format: UInt16 in 1..<16 {
+    for format: UInt16 in 1..<16 where ![2, 3].contains(format) {
         var cpu = exception040CPU(status: 0x3000)
         let before = cpu
         var bus = Exception040Bus()
