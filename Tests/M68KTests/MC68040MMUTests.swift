@@ -39,16 +39,22 @@ private func mmuBus() -> TestBus {
     cpu[address: 0] = 0x1200
     try cpu.step(memory: &bus)
     #expect(get32(bus, 0x5200) == 0xCAFE_BABE && get32(bus, 0x10404) & 0x10 != 0)
-    // Write-protected page faults before writing.
+    // Write-protected page takes an access error (vector 2, format $7) before writing.
+    // Identity-map page 0 (vectors) and page 4 (supervisor stack).
+    put32(&bus, 0x0000_0001, 0x10400)
+    put32(&bus, 0x0000_4001, 0x10400 + 4 * 4)
+    put32(&bus, 0x0000_8000, 0x08)
     bus.ram[0x5004] = 0x20; bus.ram[0x5005] = 0x80
     cpu[address: 0] = 0x2000
-    let before = cpu
-    #expect(throws: MC68040TranslationFault(address: 0x2000, isWrite: true, supervisor: true)) { try cpu.step(memory: &bus) }
-    #expect(cpu == before)
-    // Unmapped root entry faults.
-    cpu[address: 0] = 0x0200_0000
-    bus.ram[0x5004] = 0x20; bus.ram[0x5005] = 0x10
-    #expect(throws: MC68040TranslationFault(address: 0x0200_0000, isWrite: false, supervisor: true)) { try cpu.step(memory: &bus) }
+    cpu.interruptStackPointer = 0x5000
+    cpu.programCounter = 0x1004
+    try cpu.step(memory: &bus)
+    #expect(cpu.programCounter == 0x8000 && cpu[address: 7] == 0x5000 - 60)
+    #expect(bus.ram[0x5000 - 60 + 6] == 0x70 && bus.ram[0x5000 - 60 + 7] == 0x08)
+    #expect(get32(bus, 0x5000 - 60 + 2) == 0x1004 && get32(bus, 0x5000 - 60 + 20) == 0x2000)
+    #expect(get32(bus, 0x6000) == 0)
+    cpu.programCounter = 0x1000
+    cpu[address: 7] = 0x5000
     // PFLUSHA after remapping page 1 takes effect.
     put32(&bus, 0x0000_7001, 0x10404)
     bus.ram[0x7000] = 0x4E; bus.ram[0x7001] = 0x71

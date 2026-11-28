@@ -48,3 +48,10 @@ extension M68KBus {
         try writeLong(value, at: address)
     }
 }
+
+/// A bus error signalled by the machine (MC68040 /TEA). `MC68040.step` turns it into an
+/// access-error exception instead of rethrowing it.
+public protocol M68KAccessFault: Error {
+    var faultAddress: UInt32 { get }
+    var faultIsWrite: Bool { get }
+}

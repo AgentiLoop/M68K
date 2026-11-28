@@ -42,9 +42,11 @@ public struct MC68040TranslatingBus<Base: M68KBus>: M68KBus {
     @usableFromInline let largePages: Bool
     @usableFromInline let supervisor: Bool
     @usableFromInline let cache: MC68040TranslationCache
+    @usableFromInline let enabled: Bool
 
-    @inlinable init(base: UnsafeMutablePointer<Base>, cpu: MC68040, supervisor: Bool) {
+    @inlinable init(base: UnsafeMutablePointer<Base>, cpu: MC68040, supervisor: Bool, enabled: Bool = true) {
         self.base = base
+        self.enabled = enabled
         transparent = [cpu.instructionTranslation0, cpu.instructionTranslation1, cpu.dataTranslation0, cpu.dataTranslation1]
         rootPointer = supervisor ? cpu.supervisorRootPointer : cpu.userRootPointer
         largePages = cpu.translationControl & 0x4000 != 0
@@ -57,6 +59,7 @@ public struct MC68040TranslatingBus<Base: M68KBus>: M68KBus {
     }
 
     @inlinable mutating func translate(_ address: UInt32, write: Bool) throws -> UInt32 {
+        guard enabled else { return address }
         for register in transparent where register & 0x8000 != 0 {
             let mask = (register >> 16) & 0xFF
             guard (address >> 24) | mask == (register >> 24) | mask else { continue }

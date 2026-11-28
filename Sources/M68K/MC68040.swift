@@ -30,19 +30,6 @@ public struct MC68040: Equatable, Sendable {
     @usableFromInline var stopped = false
     @inlinable public var isStopped: Bool { stopped }
 
-    /// Presents an autovectored interrupt (vector 24 + level) with a format 0 frame on the
-    /// interrupt stack (MC68040UM 8.1.3). Accepted when level is 7 or above the SR mask.
-    /// The master-stack throwaway frame is not modelled (M is cleared on entry).
-    @discardableResult
-    @inlinable public mutating func interrupt<Bus: M68KBus>(level: Int, memory: inout Bus) throws -> Bool {
-        guard (1...7).contains(level), level == 7 || level > Int((status >> 8) & 7) else { return false }
-        var next = self
-        next.stopped = false
-        try next.enterShortException(vector: UInt16(24 + level), savedPC: programCounter, memory: &memory)
-        next.status = (next.status & 0xE8FF) | UInt16(level) << 8
-        self = next
-        return true
-    }
 
     /// TTR state (MC68040UM 3.1.3). Reserved bits read as zero.
     /// With TC disabled, addresses remain physical; cache/UPA signals are not modelled.
@@ -161,13 +148,65 @@ public struct MC68040: Equatable, Sendable {
     /// CPU state commits only on success; bus reads and partial writes cannot be undone.
     /// With TC.E set, every access is translated by `MC68040TranslatingBus` (transparent
     /// translation registers, then the page tables); otherwise addresses are physical.
+    /// A bus error reported by the machine (`M68KAccessFault`) or a translation fault takes
+    /// the access-error exception (vector 2) with a format $7 frame; the stacked PC is the
+    /// faulting instruction, so RTE restarts it. Write-back and pending-access fields are 0.
     @inlinable public mutating func step<Bus: M68KBus>(memory: inout Bus) throws {
-        guard translationControl & 0x8000 != 0 else { return try execute(memory: &memory) }
-        let supervisor = status & 0x2000 != 0
-        try withUnsafeMutablePointer(to: &memory) { pointer in
-            var translated = MC68040TranslatingBus(base: pointer, cpu: self, supervisor: supervisor)
-            try execute(memory: &translated)
+        let instructionAddress = programCounter
+        do {
+            try translated(memory: &memory, supervisor: status & 0x2000 != 0) { cpu, bus in try cpu.execute(memory: &bus) }
+        } catch let fault as M68KAccessFault {
+            try takeAccessFault(address: fault.faultAddress, write: fault.faultIsWrite, pc: instructionAddress, memory: &memory)
+        } catch let fault as MC68040TranslationFault {
+            try takeAccessFault(address: fault.address, write: fault.isWrite, pc: instructionAddress, memory: &memory)
         }
+    }
+
+    @inlinable mutating func translated<Bus: M68KBus>(memory: inout Bus, supervisor: Bool,
+                                                     _ body: (inout MC68040, inout MC68040TranslatingBus<Bus>) throws -> Void) throws {
+        try withUnsafeMutablePointer(to: &memory) { pointer in
+            var bus = MC68040TranslatingBus(base: pointer, cpu: self, supervisor: supervisor,
+                                            enabled: translationControl & 0x8000 != 0)
+            try body(&self, &bus)
+        }
+    }
+
+    @inlinable mutating func takeAccessFault<Bus: M68KBus>(address: UInt32, write: Bool, pc: UInt32, memory: inout Bus) throws {
+        let user = status & 0x2000 == 0
+        try translated(memory: &memory, supervisor: true) { cpu, bus in
+            let savedStatus = cpu.status
+            cpu.status = (cpu.status | 0x2000) & ~0xC000
+            let stack = cpu[address: 7] &- 60
+            for offset in stride(from: 0, to: 60, by: 4) { try Self.writeOperandLong(0, at: stack &+ UInt32(offset), memory: &bus) }
+            try Self.writeOperandWord(savedStatus, at: stack, memory: &bus)
+            try Self.writeOperandLong(pc, at: stack &+ 2, memory: &bus)
+            try Self.writeOperandWord(0x7008, at: stack &+ 6, memory: &bus)
+            try Self.writeOperandLong(address, at: stack &+ 8, memory: &bus)
+            // SSW: RW (bit 8) for reads, SIZE byte (01), TT normal, TM user/supervisor data.
+            let ssw: UInt16 = (write ? 0 : 0x0100) | 0x0020 | (user ? 1 : 5)
+            try Self.writeOperandWord(ssw, at: stack &+ 12, memory: &bus)
+            try Self.writeOperandLong(address, at: stack &+ 20, memory: &bus)
+            cpu.programCounter = try Self.readOperandLong(at: cpu.vectorBaseRegister &+ 8, memory: &bus)
+            cpu[address: 7] = stack
+        }
+    }
+
+    /// Presents an autovectored interrupt (vector 24 + level) with a format 0 frame on the
+    /// interrupt stack (MC68040UM 8.1.3). Accepted when level is 7 or above the SR mask.
+    /// The master-stack throwaway frame is not modelled (M is cleared on entry).
+    @discardableResult
+    @inlinable public mutating func interrupt<Bus: M68KBus>(level: Int, memory: inout Bus) throws -> Bool {
+        guard (1...7).contains(level), level == 7 || level > Int((status >> 8) & 7) else { return false }
+        var accepted = false
+        try translated(memory: &memory, supervisor: true) { cpu, bus in
+            var next = cpu
+            next.stopped = false
+            try next.enterShortException(vector: UInt16(24 + level), savedPC: cpu.programCounter, memory: &bus)
+            next.status = (next.status & 0xE8FF) | UInt16(level) << 8
+            cpu = next
+            accepted = true
+        }
+        return accepted
     }
 
     @inlinable mutating func execute<Bus: M68KBus>(memory: inout Bus) throws {
@@ -402,8 +441,9 @@ public struct MC68040: Equatable, Sendable {
                 let restoredPC = try Self.readOperandLong(at: stack &+ 2, memory: &memory)
                 let format = try Self.readOperandWord(at: stack &+ 6, memory: &memory) >> 12
                 // Format 0 (four-word), 2 and 3 (six-word) frames (MC68040UM 8.4).
-                guard [0, 2, 3].contains(format) else { throw ExecutionError.stackFrameNotImplemented(format: format) }
-                next[address: 7] = stack &+ (format == 0 ? 8 : 12)
+                // Format $7 (access error) restarts the faulted instruction; write-backs are not replayed.
+                guard [0, 2, 3, 7].contains(format) else { throw ExecutionError.stackFrameNotImplemented(format: format) }
+                next[address: 7] = stack &+ (format == 0 ? 8 : format == 7 ? 60 : 12)
                 next.statusRegister = restoredStatus
                 next.programCounter = restoredPC
             } else {
