@@ -135,7 +135,7 @@ public struct MC68040: Equatable, Sendable {
         next.programCounter = base
         switch opcode {
         case 0x4E71: break // NOP
-        case _ where opcode & 0xFFC0 == 0x4EC0 || opcode & 0xFFC0 == 0x4E80 || opcode & 0xF1C0 == 0x41C0:
+        case _ where opcode & 0xFFC0 == 0x4EC0 || opcode & 0xFFC0 == 0x4E80 || (opcode & 0xF1C0 == 0x41C0 && opcode & 0x0038 != 0):
             // Non-indexed control modes (M68000PRM 2.2 and JMP/JSR/LEA).
             // Resolve before changing A7, including JSR (A7) and LEA (A7),A7.
             let mode = (opcode >> 3) & 7
@@ -439,6 +439,186 @@ public struct MC68040: Equatable, Sendable {
             case 3: next[data: register] = original | mask
             default: break
             }
+        case _ where [UInt16(0x0000), 0x0200, 0x0400, 0x0600, 0x0A00, 0x0C00].contains(opcode & 0xFF00)
+            && opcode & 0x00C0 != 0x00C0:
+            // ORI/ANDI/SUBI/ADDI/EORI/CMPI, including ORI/ANDI/EORI to CCR/SR (M68000PRM).
+            let kind = opcode & 0xFF00
+            let s = Int((opcode >> 6) & 3), size = 1 << s
+            let mode = Int((opcode >> 3) & 7), register = Int(opcode & 7)
+            let unsupported = CPUError.unsupportedInstruction(opcode: opcode, address: programCounter)
+            if mode == 7 && register == 4 {
+                guard [UInt16(0x0000), 0x0200, 0x0A00].contains(kind), s < 2 else { throw unsupported }
+                if s == 1 && status & 0x2000 == 0 {
+                    try next.enterShortException(vector: 8, savedPC: programCounter, memory: &memory)
+                    break
+                }
+                let immediate = try memory.readAlignedWord(at: base)
+                let value = s == 0 ? immediate & 0xFF : immediate
+                let current = s == 0 ? status & 0xFF : status
+                let result = kind == 0 ? current | value : kind == 0x0200 ? current & value : current ^ value
+                if s == 0 { next.status = (status & 0xFF00) | (result & 0x1F) } else { next.statusRegister = result }
+                next.programCounter = base &+ 2
+                break
+            }
+            let compare = kind == 0x0C00
+            guard mode != 1, mode != 7 || register <= (compare ? 3 : 1) else { throw unsupported }
+            let mask: UInt32 = size == 1 ? 0xFF : size == 2 ? 0xFFFF : .max
+            var cursor = base
+            let source: UInt32
+            if size == 4 {
+                source = try Self.fetchLong(at: cursor, memory: &memory)
+                cursor &+= 4
+            } else {
+                source = UInt32(try memory.readAlignedWord(at: cursor)) & mask
+                cursor &+= 2
+            }
+            let ea = try next.operand(mode: mode, register: register, size: size, cursor: &cursor, opcode: opcode, memory: &memory)
+            let operand = try next.read(ea, size: size, memory: &memory)
+            let result: UInt32
+            switch kind {
+            case 0x0000, 0x0200, 0x0A00:
+                result = kind == 0 ? operand | source : kind == 0x0200 ? operand & source : operand ^ source
+                next.setLogicFlags(result, mask: mask)
+            case 0x0600:
+                result = (operand &+ source) & mask
+                next.setArithmeticFlags(operand, source, result, mask: mask, subtract: false)
+            default:
+                result = (operand &- source) & mask
+                next.setArithmeticFlags(operand, source, result, mask: mask, subtract: true, compare: compare)
+            }
+            if !compare { try next.write(result, to: ea, size: size, memory: &memory) }
+            next.programCounter = cursor
+        case _ where opcode & 0xF000 == 0x4000:
+            // Miscellaneous subset (M68000PRM): NEGX/CLR/NEG/NOT/TST, SWAP, PEA, EXT/EXTB, MOVEM,
+            // LINK and UNLK. CHK, MOVE CCR, TAS, NBCD, MULL/DIVL, BKPT etc. remain unsupported.
+            let mode = Int((opcode >> 3) & 7), register = Int(opcode & 7)
+            let s = Int((opcode >> 6) & 3)
+            let group = opcode & 0xFF00
+            let unsupported = CPUError.unsupportedInstruction(opcode: opcode, address: programCounter)
+            var cursor = base
+            if s != 3 && [UInt16(0x4000), 0x4200, 0x4400, 0x4600, 0x4A00].contains(group) {
+                let size = 1 << s
+                let test = group == 0x4A00
+                guard mode != 7 || register <= (test ? 4 : 1), mode != 1 || (test && size != 1) else { throw unsupported }
+                let mask: UInt32 = size == 1 ? 0xFF : size == 2 ? 0xFFFF : .max
+                let ea = try next.operand(mode: mode, register: register, size: size, cursor: &cursor, opcode: opcode, memory: &memory)
+                let operand = try group == 0x4200 ? 0 : next.read(ea, size: size, memory: &memory)
+                var result = operand
+                switch group {
+                case 0x4000:
+                    let extend: UInt32 = status & 0x10 != 0 ? 1 : 0
+                    result = (0 &- operand &- extend) & mask
+                    let wasZero = status & 4
+                    let sign = (mask >> 1) &+ 1
+                    next.status &= 0xFFE0
+                    if result == 0 { next.status |= wasZero }
+                    if result & sign != 0 { next.status |= 8 }
+                    if operand & result & sign != 0 { next.status |= 2 }
+                    if operand != 0 || extend != 0 { next.status |= 0x11 }
+                case 0x4400:
+                    result = (0 &- operand) & mask
+                    next.setArithmeticFlags(0, operand, result, mask: mask, subtract: true)
+                case 0x4600:
+                    result = ~operand & mask
+                    next.setLogicFlags(result, mask: mask)
+                default: // CLR (no read on the 68040) and TST
+                    next.setLogicFlags(result, mask: mask)
+                }
+                if !test { try next.write(result, to: ea, size: size, memory: &memory) }
+            } else if opcode & 0xFFF8 == 0x4840 { // SWAP
+                let value = self[data: register]
+                let result = value << 16 | value >> 16
+                next[data: register] = result
+                next.setLogicFlags(result, mask: .max)
+            } else if opcode & 0xFFC0 == 0x4840 { // PEA
+                guard [2, 5, 6].contains(mode) || (mode == 7 && register <= 3) else { throw unsupported }
+                guard case .memory(let address) = try next.operand(mode: mode, register: register, size: 4, cursor: &cursor,
+                                                                  opcode: opcode, memory: &memory) else { throw unsupported }
+                let stack = next[address: 7] &- 4
+                try Self.writeOperandLong(address, at: stack, memory: &memory)
+                next[address: 7] = stack
+            } else if [UInt16(0x4880), 0x48C0, 0x49C0].contains(opcode & 0xFFF8) { // EXT.W/EXT.L/EXTB.L
+                let value = self[data: register]
+                let byte = UInt32(bitPattern: Int32(Int8(bitPattern: UInt8(truncatingIfNeeded: value))))
+                switch opcode & 0xFFF8 {
+                case 0x4880:
+                    next[data: register] = (value & 0xFFFF_0000) | (byte & 0xFFFF)
+                    next.setLogicFlags(byte, mask: 0xFFFF)
+                case 0x48C0:
+                    let word = Self.signExtend(UInt16(truncatingIfNeeded: value))
+                    next[data: register] = word
+                    next.setLogicFlags(word, mask: .max)
+                default:
+                    next[data: register] = byte
+                    next.setLogicFlags(byte, mask: .max)
+                }
+            } else if opcode & 0xFB80 == 0x4880 { // MOVEM
+                let toRegisters = opcode & 0x0400 != 0
+                let size = opcode & 0x40 != 0 ? 4 : 2
+                let valid = toRegisters ? [2, 3, 5, 6].contains(mode) || (mode == 7 && register <= 3)
+                    : [2, 4, 5, 6].contains(mode) || (mode == 7 && register <= 1)
+                guard valid else { throw unsupported }
+                let list = try memory.readAlignedWord(at: base)
+                cursor = base &+ 2
+                let step = UInt32(size)
+                if mode == 4 {
+                    // Mask bit 0 = A7 … bit 15 = D0, stored downwards. The 68020+ stores the
+                    // initial register value decremented by the operand size (M68000PRM MOVEM).
+                    let initial = self[address: register]
+                    var address = initial
+                    for bit in 0..<16 where list & (UInt16(1) << bit) != 0 {
+                        let index = 15 - bit
+                        address &-= step
+                        let value = index == register + 8 ? initial &- step
+                            : index < 8 ? self[data: index] : self[address: index - 8]
+                        try next.write(value, to: .memory(address), size: size, memory: &memory)
+                    }
+                    next[address: register] = address
+                } else {
+                    var address: UInt32
+                    if mode == 3 {
+                        address = self[address: register]
+                    } else {
+                        guard case .memory(let resolved) = try next.operand(mode: mode, register: register, size: size, cursor: &cursor,
+                                                                           opcode: opcode, memory: &memory) else { throw unsupported }
+                        address = resolved
+                    }
+                    for index in 0..<16 where list & (UInt16(1) << index) != 0 {
+                        if toRegisters {
+                            let raw = try next.read(.memory(address), size: size, memory: &memory)
+                            let value = size == 2 ? Self.signExtend(UInt16(raw)) : raw
+                            if index < 8 { next[data: index] = value } else { next[address: index - 8] = value }
+                        } else {
+                            let value = index < 8 ? self[data: index] : self[address: index - 8]
+                            try next.write(value, to: .memory(address), size: size, memory: &memory)
+                        }
+                        address &+= step
+                    }
+                    if mode == 3 { next[address: register] = address }
+                }
+            } else if opcode & 0xFFF8 == 0x4E50 || opcode & 0xFFF8 == 0x4808 { // LINK.W / LINK.L
+                let displacement: UInt32
+                if opcode & 0xFFF8 == 0x4E50 {
+                    displacement = Self.signExtend(try memory.readAlignedWord(at: base))
+                    cursor = base &+ 2
+                } else {
+                    displacement = try Self.fetchLong(at: base, memory: &memory)
+                    cursor = base &+ 4
+                }
+                let stack = self[address: 7] &- 4
+                try Self.writeOperandLong(register == 7 ? stack : self[address: register], at: stack, memory: &memory)
+                next[address: 7] = stack
+                next[address: register] = stack
+                next[address: 7] = stack &+ displacement
+            } else if opcode & 0xFFF8 == 0x4E58 { // UNLK
+                let stack = self[address: register]
+                let value = try Self.readOperandLong(at: stack, memory: &memory)
+                next[address: 7] = stack &+ 4
+                next[address: register] = value
+            } else {
+                throw unsupported
+            }
+            next.programCounter = cursor
         case 0x6000...0x6FFF:
             let short = UInt8(truncatingIfNeeded: opcode)
             let displacement: UInt32
@@ -618,6 +798,26 @@ public struct MC68040: Equatable, Sendable {
             }
         case .immediate: preconditionFailure("Immediate operands are not writable")
         }
+    }
+
+    /// N and Z from the result, V and C cleared, X unchanged.
+    @inlinable mutating func setLogicFlags(_ result: UInt32, mask: UInt32) {
+        status &= 0xFFF0
+        if result & mask == 0 { status |= 4 }
+        if result & ((mask >> 1) &+ 1) != 0 { status |= 8 }
+    }
+
+    /// XNZVC for add/subtract; `compare` leaves X unchanged.
+    @inlinable mutating func setArithmeticFlags(_ operand: UInt32, _ source: UInt32, _ result: UInt32,
+                                               mask: UInt32, subtract: Bool, compare: Bool = false) {
+        let sign = (mask >> 1) &+ 1
+        let carry = subtract ? source > operand : UInt64(operand) + UInt64(source) > UInt64(mask)
+        let overflow = (subtract ? operand ^ source : ~(operand ^ source)) & (operand ^ result) & sign != 0
+        status &= compare ? 0xFFF0 : 0xFFE0
+        if result == 0 { status |= 4 }
+        if result & sign != 0 { status |= 8 }
+        if overflow { status |= 2 }
+        if carry { status |= compare ? 1 : 0x11 }
     }
 
     @inlinable static func signExtend(_ word: UInt16) -> UInt32 {
