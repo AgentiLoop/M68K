@@ -13,6 +13,13 @@ public struct MC68040: Equatable, Sendable {
     public var interruptStackPointer: UInt32 = 0
     public var masterStackPointer: UInt32 = 0
     public var vectorBaseRegister: UInt32 = 0
+    @usableFromInline var cacheControl: UInt32 = 0
+
+    /// CACR enable bits only (MC68040UM 4.2); cache storage/timing is not modelled.
+    @inlinable public var cacheControlRegister: UInt32 {
+        get { cacheControl }
+        set { cacheControl = newValue & 0x8000_8000 }
+    }
 
     /// Deterministic host initialization, not hardware power-on register contents.
     @inlinable public init() {}
@@ -181,6 +188,40 @@ public struct MC68040: Equatable, Sendable {
                 if opcode & 8 == 0 { next.userStackPointer = self[address: register] }
                 else { next[address: register] = userStackPointer }
             }
+        case 0x4E7A, 0x4E7B:
+            // MOVEC subset: CACR and the existing stack/vector registers.
+            if status & 0x2000 == 0 {
+                try next.enterShortException(vector: 8, savedPC: programCounter, memory: &memory)
+                break
+            }
+            let extensionWord = try memory.readAlignedWord(at: base)
+            let control = extensionWord & 0x0FFF
+            let register = Int((extensionWord >> 12) & 7)
+            let addressRegister = extensionWord & 0x8000 != 0
+            let value: UInt32
+            switch control {
+            case 0x002: value = cacheControlRegister
+            case 0x800: value = userStackPointer
+            case 0x801: value = vectorBaseRegister
+            case 0x803: value = masterStackPointer
+            case 0x804: value = interruptStackPointer
+            default:
+                throw CPUError.unsupportedInstruction(opcode: opcode, address: programCounter)
+            }
+            if opcode == 0x4E7A {
+                if addressRegister { next[address: register] = value }
+                else { next[data: register] = value }
+            } else {
+                let source = addressRegister ? self[address: register] : self[data: register]
+                switch control {
+                case 0x002: next.cacheControlRegister = source
+                case 0x800: next.userStackPointer = source
+                case 0x801: next.vectorBaseRegister = source
+                case 0x803: next.masterStackPointer = source
+                default: next.interruptStackPointer = source
+                }
+            }
+            next.programCounter = base &+ 2
         case 0x4E75: // RTS; data operands need not be aligned.
             next.programCounter = try Self.readOperandLong(at: self[address: 7], memory: &memory)
             next[address: 7] = self[address: 7] &+ 4
@@ -305,10 +346,10 @@ public struct MC68040: Equatable, Sendable {
         }
     }
 
-    /// Integer-register portion of external reset, not the RESET instruction.
-    /// Reads physical vectors at 0 and 4, clears VBR/trace/master, enters supervisor
+    /// Integer-register and CACR portion of external reset, not the RESET instruction.
+    /// Reads physical vectors at 0 and 4, clears VBR/CACR/trace/master, enters supervisor
     /// interrupt mode at mask 7. Unspecified register contents are retained here.
-    /// No prefetch, timing, MMU/cache/FPU reset or double-bus-fault halt is modelled.
+    /// No prefetch, timing, MMU/cache storage/FPU reset or double-bus-fault halt is modelled.
     /// A bus error is a host diagnostic and leaves this value unchanged; the machine
     /// remains responsible for resetting its own devices.
     @inlinable public mutating func reset<Bus: M68KBus>(memory: inout Bus) throws {
@@ -316,6 +357,7 @@ public struct MC68040: Equatable, Sendable {
         let entry = try memory.readLong(at: 4)
         status = (status & 0x001F) | 0x2700
         vectorBaseRegister = 0
+        cacheControl = 0
         interruptStackPointer = stackPointer
         programCounter = entry
     }
