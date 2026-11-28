@@ -48,6 +48,48 @@ private func fpuMachine(_ words: [UInt16]) throws -> (MC68040, TestBus) {
     }
 }
 
+@Test func mc68040FPUControlTransfers() throws {
+    // FPCR/FPSR/FPIAR -> -(A7), then (A7)+ -> control registers.
+    var (cpu, bus) = try fpuMachine([0xF227, 0xBC00, 0xF21F, 0x9C00, 0xF200, 0x9000, 0xF201, 0xB000])
+    cpu.floatingPointControl = 0x30
+    cpu.floatingPointStatus = 0x0180_0010
+    cpu.floatingPointInstructionAddress = 0x12345678
+    try cpu.step(memory: &bus)
+    #expect(cpu[address: 7] == 0x3FF4 && !cpu.floatingPointNull)
+    #expect(try bus.readLong(at: 0x3FF4) == 0x30)
+    #expect(try bus.readLong(at: 0x3FF8) == 0x0180_0010)
+    #expect(try bus.readLong(at: 0x3FFC) == 0x12345678)
+    cpu.floatingPointControl = 0; cpu.floatingPointStatus = 0; cpu.floatingPointInstructionAddress = 0
+    try cpu.step(memory: &bus)
+    #expect(cpu[address: 7] == 0x4000 && cpu.floatingPointControl == 0x30)
+    #expect(cpu.floatingPointStatus == 0x0180_0010 && cpu.floatingPointInstructionAddress == 0x12345678)
+    cpu[data: 0] = 0x10
+    try cpu.step(memory: &bus)
+    try cpu.step(memory: &bus)
+    #expect(cpu[data: 1] == 0x10 && cpu.floatingPointControl == 0x10)
+}
+
+@Test func mc68040FPUExtendedContextRoundTrip() throws {
+    // Static predecrement FP0/FP3/FP7, postincrement restore, dynamic list store.
+    var (cpu, bus) = try fpuMachine([0xF227, 0xE089, 0xF21F, 0xD091, 0xF210, 0xF820])
+    let initial = (0..<8).map { MC68040.FPRegister(exponent: UInt16(0x4000 + $0), significand: 0x8000_0000_0000_0001 + UInt64($0)) }
+    cpu.floatingPointRegisters = initial
+    cpu.floatingPointStatus = 0x0100_0010
+    try cpu.step(memory: &bus)
+    #expect(cpu[address: 7] == 0x3FDC)
+    #expect(try bus.readLong(at: 0x3FDC) == 0x4000_0000)
+    #expect(try bus.readLong(at: 0x3FE8) == 0x4003_0000)
+    #expect(try bus.readLong(at: 0x3FF4) == 0x4007_0000)
+    cpu.floatingPointRegisters = [MC68040.FPRegister](repeating: .init(), count: 8)
+    try cpu.step(memory: &bus)
+    for index in [0, 3, 7] { #expect(cpu.floatingPointRegisters[index] == initial[index]) }
+    #expect(cpu.floatingPointRegisters[1] == .init() && cpu[address: 7] == 0x4000)
+    cpu[address: 0] = 0x2000; cpu[data: 2] = 0x91
+    try cpu.step(memory: &bus)
+    #expect(Array(bus.ram[0x2000..<0x2024]) == Array(bus.ram[0x3FDC..<0x4000]))
+    #expect(cpu.floatingPointStatus == 0x0100_0010)
+}
+
 @Test func mc68040FPUInvalidRestoreFrame() throws {
     var (cpu, bus) = try fpuMachine([0xF35F])
     try bus.writeLong(0xDEAD_0000, at: 0x4000)
