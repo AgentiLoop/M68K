@@ -59,7 +59,7 @@ import M68K
 
 @Test func mc68040MOVECUnsupportedSelectorsAndFetchFailures() throws {
     for opcode: UInt16 in [0x4E7A, 0x4E7B] {
-        for selector: UInt16 in 0..<4096 where ![2, 3, 4, 5, 6, 7, 0x800, 0x801, 0x803, 0x804, 0x805, 0x806, 0x807].contains(selector) {
+        for selector: UInt16 in 0..<4096 where ![0, 1, 2, 3, 4, 5, 6, 7, 0x800, 0x801, 0x803, 0x804, 0x805, 0x806, 0x807].contains(selector) {
             var cpu = MC68040()
             let before = cpu
             var bus = MOVEC040Bus(words: [0: opcode, 2: 0xF000 | selector])
@@ -424,4 +424,14 @@ private struct MOVEC040Bus: M68KBus {
     mutating func readByte(at address: UInt32) throws -> UInt8 { throw Fault.access }
     mutating func writeByte(_ value: UInt8, at address: UInt32) throws { throw Fault.access }
     mutating func resetDevices() { resets += 1 }
+}
+
+
+@Test func mc68040MOVECFunctionCodes() throws {
+    var cpu = MC68040()
+    cpu[data: 1] = 0xFF
+    var bus = TestBus()
+    bus.ram[0] = 0x4E; bus.ram[1] = 0x7B; bus.ram[2] = 0x10; bus.ram[3] = 0x01 // MOVEC D1,DFC
+    try cpu.step(memory: &bus)
+    #expect(cpu.destinationFunctionCode == 7 && cpu.programCounter == 4)
 }

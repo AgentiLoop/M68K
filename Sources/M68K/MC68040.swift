@@ -24,6 +24,9 @@ public struct MC68040: Equatable, Sendable {
     public var supervisorRootPointer: UInt32 = 0 { didSet { supervisorRootPointer &= 0xFFFF_FE00; translationCache.flush() } }
     /// MMU status register; PTEST is not implemented, so only MOVEC changes it.
     public var mmuStatusRegister: UInt32 = 0
+    /// Source/destination function code registers (3 bits); MOVES is not implemented.
+    public var sourceFunctionCode: UInt32 = 0 { didSet { sourceFunctionCode &= 7 } }
+    public var destinationFunctionCode: UInt32 = 0 { didSet { destinationFunctionCode &= 7 } }
     /// Host-side page translation cache (no ATC timing/capacity semantics).
     @usableFromInline var translationCache = MC68040TranslationCache()
     /// Set by STOP; cleared when an interrupt is accepted.
@@ -514,6 +517,8 @@ public struct MC68040: Equatable, Sendable {
             case 0x006: value = dataTransparentTranslationRegister0
             case 0x007: value = dataTransparentTranslationRegister1
             case 0x800: value = userStackPointer
+            case 0x000: value = sourceFunctionCode
+            case 0x001: value = destinationFunctionCode
             case 0x805: value = mmuStatusRegister
             case 0x806: value = userRootPointer
             case 0x807: value = supervisorRootPointer
@@ -536,6 +541,8 @@ public struct MC68040: Equatable, Sendable {
                 case 0x006: next.dataTransparentTranslationRegister0 = source
                 case 0x007: next.dataTransparentTranslationRegister1 = source
                 case 0x800: next.userStackPointer = source
+                case 0x000: next.sourceFunctionCode = source
+                case 0x001: next.destinationFunctionCode = source
                 case 0x805: next.mmuStatusRegister = source
                 case 0x806: next.userRootPointer = source
                 case 0x807: next.supervisorRootPointer = source
