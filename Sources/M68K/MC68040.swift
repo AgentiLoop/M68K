@@ -512,7 +512,7 @@ public struct MC68040: Equatable, Sendable {
             // MOVE <ea>,SR: non-indexed data modes (M68000PRM 6-19–6-20).
             let mode = (opcode >> 3) & 7
             let register = Int(opcode & 7)
-            guard mode == 0 || (2...5).contains(mode) || (mode == 7 && [0, 1, 2, 4].contains(register)) else {
+            guard mode == 0 || (2...5).contains(mode) || (mode == 7 && (register == 0 || register == 1 || register == 2 || register == 4)) else {
                 throw CPUError.unsupportedInstruction(opcode: opcode, address: programCounter)
             }
             if status & 0x2000 == 0 {
@@ -560,7 +560,7 @@ public struct MC68040: Equatable, Sendable {
                 let format = try Self.readOperandWord(at: stack &+ 6, memory: &memory) >> 12
                 // Format 0 (four-word), 2 and 3 (six-word) frames (MC68040UM 8.4).
                 // Format $7 (access error) restarts the faulted instruction; write-backs are not replayed.
-                guard [0, 2, 3, 7].contains(format) else { throw ExecutionError.stackFrameNotImplemented(format: format) }
+                guard format == 0 || format == 2 || format == 3 || format == 7 else { throw ExecutionError.stackFrameNotImplemented(format: format) }
                 next[address: 7] = stack &+ (format == 0 ? 8 : format == 7 ? 60 : 12)
                 next.statusRegister = restoredStatus
                 next.programCounter = restoredPC
@@ -913,7 +913,7 @@ public struct MC68040: Equatable, Sendable {
             let mode = Int((opcode >> 3) & 7), register = Int(opcode & 7)
             let unsupported = CPUError.unsupportedInstruction(opcode: opcode, address: programCounter)
             if mode == 7 && register == 4 {
-                guard [UInt16(0x0000), 0x0200, 0x0A00].contains(kind), s < 2 else { throw unsupported }
+                guard kind == 0x0000 || kind == 0x0200 || kind == 0x0A00, s < 2 else { throw unsupported }
                 if s == 1 && status & 0x2000 == 0 {
                     try next.enterShortException(vector: 8, savedPC: programCounter, memory: &memory)
                     break
@@ -997,13 +997,13 @@ public struct MC68040: Equatable, Sendable {
                 next[data: register] = result
                 next.setLogicFlags(result, mask: .max)
             } else if opcode & 0xFFC0 == 0x4840 { // PEA
-                guard [2, 5, 6].contains(mode) || (mode == 7 && register <= 3) else { throw unsupported }
+                guard mode == 2 || mode == 5 || mode == 6 || (mode == 7 && register <= 3) else { throw unsupported }
                 guard case .memory(let address) = try next.operand(mode: mode, register: register, size: 4, cursor: &cursor,
                                                                   opcode: opcode, memory: &memory) else { throw unsupported }
                 let stack = next[address: 7] &- 4
                 try Self.writeOperandLong(address, at: stack, memory: &memory)
                 next[address: 7] = stack
-            } else if [UInt16(0x4880), 0x48C0, 0x49C0].contains(opcode & 0xFFF8) { // EXT.W/EXT.L/EXTB.L
+            } else if opcode & 0xFFF8 == 0x4880 || opcode & 0xFFF8 == 0x48C0 || opcode & 0xFFF8 == 0x49C0 { // EXT.W/EXT.L/EXTB.L
                 let value = self[data: register]
                 let byte = UInt32(bitPattern: Int32(Int8(bitPattern: UInt8(truncatingIfNeeded: value))))
                 switch opcode & 0xFFF8 {
@@ -1021,8 +1021,8 @@ public struct MC68040: Equatable, Sendable {
             } else if opcode & 0xFB80 == 0x4880 { // MOVEM
                 let toRegisters = opcode & 0x0400 != 0
                 let size = opcode & 0x40 != 0 ? 4 : 2
-                let valid = toRegisters ? [2, 3, 5, 6].contains(mode) || (mode == 7 && register <= 3)
-                    : [2, 4, 5, 6].contains(mode) || (mode == 7 && register <= 1)
+                let valid = toRegisters ? mode == 2 || mode == 3 || mode == 5 || mode == 6 || (mode == 7 && register <= 3)
+                    : mode == 2 || mode == 4 || mode == 5 || mode == 6 || (mode == 7 && register <= 1)
                 guard valid else { throw unsupported }
                 let list = try memory.readAlignedWord(at: base)
                 cursor = base &+ 2
@@ -1334,8 +1334,8 @@ public struct MC68040: Equatable, Sendable {
     @inlinable mutating func bitField<Bus: M68KBus>(_ opcode: UInt16, base: UInt32, memory: inout Bus) throws {
         let operation = Int((opcode >> 8) & 7)
         let mode = Int((opcode >> 3) & 7), register = Int(opcode & 7)
-        let modifies = [2, 4, 6, 7].contains(operation)
-        let validMemory = [2, 5, 6].contains(mode) || (mode == 7 && register <= (modifies ? 1 : 3))
+        let modifies = operation == 2 || operation == 4 || operation == 6 || operation == 7
+        let validMemory = mode == 2 || mode == 5 || mode == 6 || (mode == 7 && register <= (modifies ? 1 : 3))
         guard mode == 0 || validMemory else { throw CPUError.unsupportedInstruction(opcode: opcode, address: programCounter) }
         let word = try memory.readAlignedWord(at: base)
         var cursor = base &+ 2
