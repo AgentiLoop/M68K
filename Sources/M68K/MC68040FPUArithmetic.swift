@@ -144,13 +144,15 @@ extension MC68040.FPRegister {
             if d.isZero { return .zero(sign) }
             var remainder = UInt128(d.significand), quotient: UInt128 = 0
             let divisor = UInt128(s.significand)
+            var exponent = d.biasedExponent - s.biasedExponent
+            if remainder < divisor { remainder <<= 1; exponent -= 1 }
             for _ in 0..<67 {
                 quotient <<= 1
                 if remainder >= divisor { remainder -= divisor; quotient |= 1 }
                 remainder <<= 1
             }
             if remainder != 0 { quotient |= 1 }
-            return try rounded(sign: sign, exponent: d.biasedExponent - s.biasedExponent,
+            return try rounded(sign: sign, exponent: exponent,
                                significand: quotient, precision: precision, mode: mode, flags: &flags)
         }
         throw MC68040.FPUError.unsupportedArithmetic(operation)
