@@ -230,17 +230,9 @@ public struct MC68040: Equatable, Sendable {
             }
             let logical = self[address: Int(opcode & 7)]
             let write = opcode & 0x20 == 0
-            var result: UInt32 = 0
-            try withUnsafeMutablePointer(to: &memory) { pointer in
-                var bus = MC68040TranslatingBus(base: pointer, cpu: self, supervisor: destinationFunctionCode & 4 != 0,
-                                                enabled: translationControl & 0x8000 != 0)
-                do {
-                    let physical = try bus.translate(logical, write: write)
-                    result = (physical & 0xFFFF_F000) | 1
-                } catch is MC68040TranslationFault {
-                    result = 0x800
-                }
-            }
+            let supervisor = destinationFunctionCode & 4 != 0
+            var result = memory.ptest(logical, write: write, supervisor: supervisor) ?? ((logical & 0xFFFF_F000) | 1)
+            if translationControl & 0x8000 == 0 && result & 2 == 0 { result = (logical & 0xFFFF_F000) | 1 }
             next.mmuStatusRegister = result
         case 0xF500...0xF51F:
             // PFLUSHN/PFLUSH/PFLUSHAN/PFLUSHA (MC68040UM 3.4.1): privileged; this core has no

@@ -66,3 +66,21 @@ private func mmuBus() -> TestBus {
     try cpu.step(memory: &bus) // NOP from $7000
     #expect(cpu.programCounter == 0x1002)
 }
+
+@Test func mc68040PtestWalksPhysicalTablesWhileTranslating() throws {
+    var bus = mmuBus()
+    put32(&bus, 0x0000_0001, 0x10400) // identity page 0 for the PTEST code below
+    bus.ram[0x0100] = 0xF5; bus.ram[0x0101] = 0x69 // PTESTR (A1)
+    var cpu = MC68040()
+    cpu.supervisorRootPointer = 0x10000
+    cpu.translationControlRegister = 0x8000
+    cpu.destinationFunctionCode = 5
+    cpu.programCounter = 0x100
+    cpu[address: 1] = 0x1234
+    try cpu.step(memory: &bus)
+    #expect(cpu.mmuStatusRegister & 0xFFFF_F001 == 0x5001)
+    cpu.programCounter = 0x100
+    cpu[address: 1] = 0x0200_0000 // invalid root entry: B set, no exception
+    try cpu.step(memory: &bus)
+    #expect(cpu.mmuStatusRegister == 0x800 && cpu.programCounter == 0x102)
+}

@@ -18,10 +18,14 @@ public protocol M68KBus {
     /// power-on state. The CPU itself and the contents of memory are not affected. The
     /// default does nothing.
     mutating func resetDevices()
+    /// MC68040 PTEST hook: the MMU wrapper answers with an MMUSR value computed from
+    /// physical memory; plain buses return nil.
+    mutating func ptest(_ address: UInt32, write: Bool, supervisor: Bool) -> UInt32?
 }
 
 extension M68KBus {
     @inlinable public mutating func resetDevices() {}
+    @inlinable public mutating func ptest(_ address: UInt32, write: Bool, supervisor: Bool) -> UInt32? { nil }
 }
 
 /// Word and long accesses as the 68000 makes them: an odd address is an address error and

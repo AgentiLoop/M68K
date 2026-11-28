@@ -38,9 +38,11 @@ public final class MC68040TranslationCache: Equatable, @unchecked Sendable {
 public struct MC68040TranslatingBus<Base: M68KBus>: M68KBus {
     @usableFromInline let base: UnsafeMutablePointer<Base>
     @usableFromInline let transparent: [UInt32]
-    @usableFromInline let rootPointer: UInt32
+    @usableFromInline var rootPointer: UInt32
+    @usableFromInline let userRoot: UInt32
+    @usableFromInline let supervisorRoot: UInt32
     @usableFromInline let largePages: Bool
-    @usableFromInline let supervisor: Bool
+    @usableFromInline var supervisor: Bool
     @usableFromInline let cache: MC68040TranslationCache
     @usableFromInline let enabled: Bool
 
@@ -49,6 +51,8 @@ public struct MC68040TranslatingBus<Base: M68KBus>: M68KBus {
         self.enabled = enabled
         transparent = [cpu.instructionTranslation0, cpu.instructionTranslation1, cpu.dataTranslation0, cpu.dataTranslation1]
         rootPointer = supervisor ? cpu.supervisorRootPointer : cpu.userRootPointer
+        userRoot = cpu.userRootPointer
+        supervisorRoot = cpu.supervisorRootPointer
         largePages = cpu.translationControl & 0x4000 != 0
         self.supervisor = supervisor
         cache = cpu.translationCache
@@ -133,4 +137,29 @@ public struct MC68040TranslatingBus<Base: M68KBus>: M68KBus {
         try base.pointee.writeLong(value, at: translate(address, write: true))
     }
     @inlinable public mutating func resetDevices() { base.pointee.resetDevices() }
+
+    /// PTEST (MC68040UM 3.5): searches the TTRs and, with TC.E set, the tables of the
+    /// requested privilege, reading descriptors from physical memory. Returns MMUSR:
+    /// physical page | R (bit 0) on success, T (bit 1) for a TTR hit, B (bit 11) when the
+    /// search bus-errors or the address is invalid. The ATC is not updated.
+    @inlinable public mutating func ptest(_ address: UInt32, write: Bool, supervisor: Bool) -> UInt32? {
+        let saved = (self.supervisor, rootPointer)
+        defer { (self.supervisor, rootPointer) = saved }
+        self.supervisor = supervisor
+        rootPointer = supervisor ? supervisorRoot : userRoot
+        for register in transparent where register & 0x8000 != 0 {
+            let mask = (register >> 16) & 0xFF
+            guard (address >> 24) | mask == (register >> 24) | mask else { continue }
+            let field = (register >> 13) & 3
+            guard field >= 2 || (field == 1) == supervisor else { continue }
+            return 2 | 1
+        }
+        guard enabled else { return (address & 0xFFFF_F000) | 1 }
+        do {
+            let entry = try walk(address, write: false)
+            return entry.physicalPage | (entry.writable ? 0 : 4) | (entry.modified ? 0x10 : 0) | 1
+        } catch {
+            return 0x800
+        }
+    }
 }
