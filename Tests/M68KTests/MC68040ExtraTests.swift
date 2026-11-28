@@ -73,3 +73,10 @@ private func runX(_ words: [UInt16], _ setup: (inout MC68040, inout TestBus) -> 
     (cpu, bus) = try runX([0xF508]) { cpu, bus in cpu.statusRegister = 0; bus.ram.replaceSubrange(0x20..<0x24, with: [0, 0, 0x30, 0]) }
     #expect(cpu.programCounter == 0x3000 && bus.ram[0x3FFF] == 0x20)
 }
+
+@Test func mc68040Movep() throws {
+    var (cpu, bus) = try runX([0x01C8, 0x0010]) { cpu, _ in cpu[address: 0] = 0x2000; cpu[data: 0] = 0x1122_3344 }
+    #expect(bus.ram[0x2010] == 0x11 && bus.ram[0x2012] == 0x22 && bus.ram[0x2014] == 0x33 && bus.ram[0x2016] == 0x44)
+    (cpu, _) = try runX([0x0308, 0x0000]) { cpu, bus in cpu[address: 0] = 0x2000; cpu[data: 1] = 0xFFFF_FFFF; bus.ram[0x2000] = 0xAB; bus.ram[0x2002] = 0xCD }
+    #expect(cpu[data: 1] == 0xFFFF_ABCD && cpu.programCounter == 0x1004)
+}

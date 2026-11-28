@@ -226,6 +226,23 @@ public struct MC68040: Equatable, Sendable {
             } else {
                 next.translationCache.flush()
             }
+        case _ where opcode & 0xF138 == 0x0108:
+            // MOVEP Dx,(d16,Ay) / (d16,Ay),Dx: alternate bytes, high byte first (M68000PRM 4-133).
+            let dx = Int((opcode >> 9) & 7), ay = Int(opcode & 7)
+            let opmode = (opcode >> 6) & 7
+            let count = opmode & 1 != 0 ? 4 : 2
+            let address = self[address: ay] &+ Self.signExtend(try memory.readAlignedWord(at: base))
+            next.programCounter = base &+ 2
+            if opmode >= 6 {
+                let value = self[data: dx]
+                for index in 0..<count {
+                    try memory.writeByte(UInt8(truncatingIfNeeded: value >> UInt32((count - 1 - index) * 8)), at: address &+ UInt32(index * 2))
+                }
+            } else {
+                var value: UInt32 = 0
+                for index in 0..<count { value = value << 8 | UInt32(try memory.readByte(at: address &+ UInt32(index * 2))) }
+                next[data: dx] = count == 4 ? value : (self[data: dx] & 0xFFFF_0000) | value
+            }
         case 0x4AFC: // ILLEGAL
             try next.enterShortException(vector: 4, savedPC: programCounter, memory: &memory)
         case 0xA000...0xAFFF: // Line 1010 emulator: Macintosh toolbox traps (vector 10).
