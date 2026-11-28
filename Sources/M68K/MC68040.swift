@@ -222,6 +222,14 @@ public struct MC68040: Equatable, Sendable {
                 }
             }
             next.programCounter = base &+ 2
+        case _ where opcode & 0xFF00 == 0xF400 && opcode & 0x0018 != 0:
+            // CINV/CPUSH, all cache selections and line/page/all scopes (M68000PRM 6-3–6-9).
+            // This functional core has no cached lines or deferred writes: all accesses
+            // go directly to the bus, so no data transfer or invalidation is needed.
+            // Do not dereference An: it identifies a physical cache tag, not an operand.
+            if status & 0x2000 == 0 {
+                try next.enterShortException(vector: 8, savedPC: programCounter, memory: &memory)
+            }
         case 0x4E75: // RTS; data operands need not be aligned.
             next.programCounter = try Self.readOperandLong(at: self[address: 7], memory: &memory)
             next[address: 7] = self[address: 7] &+ 4
