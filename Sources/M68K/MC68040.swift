@@ -282,29 +282,32 @@ public struct MC68040: Equatable, Sendable {
         case 0x4E75: // RTS; data operands need not be aligned.
             next.programCounter = try Self.readOperandLong(at: self[address: 7], memory: &memory)
             next[address: 7] = self[address: 7] &+ 4
-        case _ where [UInt16(0x1000), 0x2000, 0x3000].contains(opcode & 0xF000)
-            && opcode & 0x01FF == 0x003C || [UInt16(0x2000), 0x3000].contains(opcode & 0xF000)
-            && opcode & 0x01FF == 0x007C:
-            // Immediate MOVE to Dn / MOVEA to An (M68000PRM 4-116–4-120).
-            let size = opcode >> 12
-            let register = Int((opcode >> 9) & 7)
-            var value = UInt32(try memory.readAlignedWord(at: base))
-            next.programCounter = base &+ 2
-            if size == 2 {
-                value = value << 16 | UInt32(try memory.readAlignedWord(at: base &+ 2))
-                next.programCounter = base &+ 4
+        case 0x1000...0x3FFF:
+            // MOVE / MOVEA, all addressing modes incl. 68020+ indexing (M68000PRM 4-116–4-120).
+            let size = opcode >> 12 == 1 ? 1 : opcode >> 12 == 3 ? 2 : 4
+            let sourceMode = Int((opcode >> 3) & 7), sourceRegister = Int(opcode & 7)
+            let destinationMode = Int((opcode >> 6) & 7), destinationRegister = Int((opcode >> 9) & 7)
+            guard !(size == 1 && (sourceMode == 1 || destinationMode == 1)),
+                  sourceMode != 7 || sourceRegister <= 4,
+                  destinationMode != 7 || destinationRegister <= 1 else {
+                throw CPUError.unsupportedInstruction(opcode: opcode, address: programCounter)
             }
-            if opcode & 0x0040 != 0 {
-                next[address: register] = size == 3 ? UInt32(bitPattern: Int32(Int16(bitPattern: UInt16(value)))) : value
+            var cursor = base
+            let source = try next.operand(mode: sourceMode, register: sourceRegister, size: size,
+                                          cursor: &cursor, opcode: opcode, memory: &memory)
+            let value = try next.read(source, size: size, memory: &memory)
+            // Source updates precede destination decoding, as on the MC68000.
+            let destination = try next.operand(mode: destinationMode, register: destinationRegister, size: size,
+                                               cursor: &cursor, opcode: opcode, memory: &memory)
+            if destinationMode == 1 {
+                next[address: destinationRegister] = size == 2 ? Self.signExtend(UInt16(value)) : value
             } else {
-                let mask: UInt32 = size == 1 ? 0xFF : size == 3 ? 0xFFFF : .max
-                let sign: UInt32 = size == 1 ? 0x80 : size == 3 ? 0x8000 : 0x8000_0000
-                value &= mask
-                next[data: register] = (self[data: register] & ~mask) | value
+                try next.write(value, to: destination, size: size, memory: &memory)
                 next.status &= 0xFFF0
                 if value == 0 { next.status |= 4 }
-                if value & sign != 0 { next.status |= 8 }
+                if value & (UInt32(1) << UInt32(size * 8 - 1)) != 0 { next.status |= 8 }
             }
+            next.programCounter = cursor
         case _ where opcode & 0xF100 == 0x7000:
             let value = UInt32(bitPattern: Int32(Int8(bitPattern: UInt8(truncatingIfNeeded: opcode))))
             next[data: Int((opcode >> 9) & 7)] = value
@@ -399,6 +402,144 @@ public struct MC68040: Equatable, Sendable {
         case 14: return !z && n == v
         default: return z || n != v
         }
+    }
+
+    public enum Operand: Equatable, Sendable {
+        case data(Int), address(Int), memory(UInt32), immediate(UInt32)
+    }
+
+    /// Decodes an effective address (M68000PRM 2.2), applying (An)+/-(An) updates to self.
+    /// Extension words are read from `cursor`. Legality is checked by the caller.
+    @inlinable mutating func operand<Bus: M68KBus>(mode: Int, register: Int, size: Int, cursor: inout UInt32,
+                                                  opcode: UInt16, memory: inout Bus) throws -> Operand {
+        let step = UInt32(size == 1 && register == 7 ? 2 : size)
+        switch mode {
+        case 0: return .data(register)
+        case 1: return .address(register)
+        case 2: return .memory(self[address: register])
+        case 3:
+            let address = self[address: register]
+            self[address: register] = address &+ step
+            return .memory(address)
+        case 4:
+            self[address: register] = self[address: register] &- step
+            return .memory(self[address: register])
+        case 5:
+            let displacement = Self.signExtend(try memory.readAlignedWord(at: cursor))
+            cursor &+= 2
+            return .memory(self[address: register] &+ displacement)
+        case 6:
+            return .memory(try indexedAddress(base: self[address: register], cursor: &cursor, opcode: opcode, memory: &memory))
+        default:
+            switch register {
+            case 0:
+                let address = Self.signExtend(try memory.readAlignedWord(at: cursor))
+                cursor &+= 2
+                return .memory(address)
+            case 1:
+                let address = try Self.fetchLong(at: cursor, memory: &memory)
+                cursor &+= 4
+                return .memory(address)
+            case 2:
+                let base = cursor
+                let displacement = Self.signExtend(try memory.readAlignedWord(at: cursor))
+                cursor &+= 2
+                return .memory(base &+ displacement)
+            case 3:
+                return .memory(try indexedAddress(base: cursor, cursor: &cursor, opcode: opcode, memory: &memory))
+            case 4:
+                if size == 4 {
+                    let value = try Self.fetchLong(at: cursor, memory: &memory)
+                    cursor &+= 4
+                    return .immediate(value)
+                }
+                let value = UInt32(try memory.readAlignedWord(at: cursor))
+                cursor &+= 2
+                return .immediate(size == 1 ? value & 0xFF : value)
+            default:
+                throw CPUError.unsupportedInstruction(opcode: opcode, address: programCounter)
+            }
+        }
+    }
+
+    /// Brief (scaled) and full extension formats, including memory indirection (M68000PRM 2.2.6–2.2.9).
+    @inlinable func indexedAddress<Bus: M68KBus>(base: UInt32, cursor: inout UInt32, opcode: UInt16,
+                                                memory: inout Bus) throws -> UInt32 {
+        let word = try memory.readAlignedWord(at: cursor)
+        cursor &+= 2
+        let register = Int((word >> 12) & 7)
+        var index = word & 0x8000 == 0 ? self[data: register] : self[address: register]
+        if word & 0x0800 == 0 { index = Self.signExtend(UInt16(truncatingIfNeeded: index)) }
+        index = index << UInt32((word >> 9) & 3)
+        if word & 0x0100 == 0 {
+            return base &+ index &+ UInt32(bitPattern: Int32(Int8(bitPattern: UInt8(truncatingIfNeeded: word))))
+        }
+        let invalid = CPUError.unsupportedInstruction(opcode: opcode, address: programCounter)
+        let effectiveBase: UInt32 = word & 0x80 != 0 ? 0 : base
+        let indexSuppressed = word & 0x40 != 0
+        if indexSuppressed { index = 0 }
+        let selection = word & 7
+        guard word & 0x08 == 0, selection != 4, !(indexSuppressed && selection > 4) else { throw invalid }
+        func displacement(_ sizeField: UInt16) throws -> UInt32 {
+            switch sizeField {
+            case 1: return 0
+            case 2:
+                let value = Self.signExtend(try memory.readAlignedWord(at: cursor))
+                cursor &+= 2
+                return value
+            case 3:
+                let value = try Self.fetchLong(at: cursor, memory: &memory)
+                cursor &+= 4
+                return value
+            default: throw invalid
+            }
+        }
+        let baseDisplacement = try displacement((word >> 4) & 3)
+        if selection == 0 { return effectiveBase &+ baseDisplacement &+ index }
+        let outer = try displacement(selection & 3 == 0 ? 1 : selection & 3)
+        if selection < 4 {
+            return try Self.readOperandLong(at: effectiveBase &+ baseDisplacement &+ index, memory: &memory) &+ outer
+        }
+        return try Self.readOperandLong(at: effectiveBase &+ baseDisplacement, memory: &memory) &+ index &+ outer
+    }
+
+    @inlinable func read<Bus: M68KBus>(_ operand: Operand, size: Int, memory: inout Bus) throws -> UInt32 {
+        let mask: UInt32 = size == 1 ? 0xFF : size == 2 ? 0xFFFF : .max
+        switch operand {
+        case .data(let register): return self[data: register] & mask
+        case .address(let register): return self[address: register] & mask
+        case .immediate(let value): return value & mask
+        case .memory(let address):
+            switch size {
+            case 1: return UInt32(try memory.readByte(at: address))
+            case 2: return UInt32(try Self.readOperandWord(at: address, memory: &memory))
+            default: return try Self.readOperandLong(at: address, memory: &memory)
+            }
+        }
+    }
+
+    @inlinable mutating func write<Bus: M68KBus>(_ value: UInt32, to operand: Operand, size: Int, memory: inout Bus) throws {
+        let mask: UInt32 = size == 1 ? 0xFF : size == 2 ? 0xFFFF : .max
+        switch operand {
+        case .data(let register): self[data: register] = (self[data: register] & ~mask) | (value & mask)
+        case .address(let register): self[address: register] = value
+        case .memory(let address):
+            switch size {
+            case 1: try memory.writeByte(UInt8(truncatingIfNeeded: value), at: address)
+            case 2: try Self.writeOperandWord(UInt16(truncatingIfNeeded: value), at: address, memory: &memory)
+            default: try Self.writeOperandLong(value, at: address, memory: &memory)
+            }
+        case .immediate: preconditionFailure("Immediate operands are not writable")
+        }
+    }
+
+    @inlinable static func signExtend(_ word: UInt16) -> UInt32 {
+        UInt32(bitPattern: Int32(Int16(bitPattern: word)))
+    }
+
+    @inlinable static func fetchLong<Bus: M68KBus>(at address: UInt32, memory: inout Bus) throws -> UInt32 {
+        let high = try memory.readAlignedWord(at: address)
+        return UInt32(high) << 16 | UInt32(try memory.readAlignedWord(at: address &+ 2))
     }
 
     /// Split non-long-aligned operands into aligned bus accesses (MC68040UM 7.3).
