@@ -647,6 +647,62 @@ public struct MC68040: Equatable, Sendable {
             if condition <= 1 || conditionHolds(condition) {
                 next.programCounter = base &+ displacement
             }
+        case _ where opcode & 0xF8C0 == 0xE8C0:
+            try next.bitField(opcode, base: base, memory: &memory)
+        case _ where opcode & 0xF000 == 0xE000:
+            // ASd/LSd/ROXd/ROd on Dn (byte/word/long) and on memory words (M68000PRM 4-22 etc.).
+            let left = opcode & 0x0100 != 0
+            var size: Int, kind: Int, count: Int
+            var cursor = base
+            var target: Operand
+            if opcode & 0x00C0 == 0x00C0 {
+                let mode = Int((opcode >> 3) & 7), register = Int(opcode & 7)
+                guard (2...6).contains(mode) || (mode == 7 && register <= 1) else {
+                    throw CPUError.unsupportedInstruction(opcode: opcode, address: programCounter)
+                }
+                size = 2
+                kind = Int((opcode >> 9) & 3)
+                count = 1
+                target = try next.operand(mode: mode, register: register, size: 2, cursor: &cursor, opcode: opcode, memory: &memory)
+            } else {
+                size = 1 << Int((opcode >> 6) & 3)
+                kind = Int((opcode >> 3) & 3)
+                let field = Int((opcode >> 9) & 7)
+                count = opcode & 0x20 != 0 ? Int(self[data: field] & 63) : (field == 0 ? 8 : field)
+                target = .data(Int(opcode & 7))
+            }
+            let mask: UInt32 = size == 1 ? 0xFF : size == 2 ? 0xFFFF : .max
+            let sign = (mask >> 1) &+ 1
+            var value = try next.read(target, size: size, memory: &memory)
+            var extend = status & 0x10 != 0
+            var carry = false, overflow = false
+            for _ in 0..<count {
+                let outBit = left ? value & sign != 0 : value & 1 != 0
+                let original = value
+                switch kind {
+                case 0: // AS
+                    value = left ? (value << 1) & mask : (value >> 1) | (value & sign)
+                    if left && (original ^ value) & sign != 0 { overflow = true }
+                case 1: // LS
+                    value = left ? (value << 1) & mask : value >> 1
+                case 2: // ROX
+                    let inBit: UInt32 = extend ? 1 : 0
+                    value = left ? ((value << 1) & mask) | inBit : (value >> 1) | (inBit != 0 ? sign : 0)
+                default: // RO
+                    value = left ? ((value << 1) & mask) | (outBit ? 1 : 0) : (value >> 1) | (outBit ? sign : 0)
+                }
+                carry = outBit
+                if kind != 3 { extend = outBit }
+            }
+            if count == 0 && kind == 2 { carry = extend }
+            next.status &= kind == 3 || count == 0 ? 0xFFF0 : 0xFFE0
+            if count != 0 && kind != 3 && extend { next.status |= 0x10 }
+            if value == 0 { next.status |= 4 }
+            if value & sign != 0 { next.status |= 8 }
+            if overflow { next.status |= 2 }
+            if carry { next.status |= 1 }
+            try next.write(value, to: target, size: size, memory: &memory)
+            next.programCounter = cursor
         default:
             throw CPUError.unsupportedInstruction(opcode: opcode, address: programCounter)
         }
@@ -810,6 +866,88 @@ public struct MC68040: Equatable, Sendable {
         status &= 0xFFF0
         if result & mask == 0 { status |= 4 }
         if result & ((mask >> 1) &+ 1) != 0 { status |= 8 }
+    }
+
+    /// BFTST/BFEXTU/BFCHG/BFEXTS/BFCLR/BFFFO/BFSET/BFINS (M68000PRM 4-39–4-56).
+    /// A Dn field wraps within the register; a memory field uses a signed bit offset.
+    @inlinable mutating func bitField<Bus: M68KBus>(_ opcode: UInt16, base: UInt32, memory: inout Bus) throws {
+        let operation = Int((opcode >> 8) & 7)
+        let mode = Int((opcode >> 3) & 7), register = Int(opcode & 7)
+        let modifies = [2, 4, 6, 7].contains(operation)
+        let validMemory = [2, 5, 6].contains(mode) || (mode == 7 && register <= (modifies ? 1 : 3))
+        guard mode == 0 || validMemory else { throw CPUError.unsupportedInstruction(opcode: opcode, address: programCounter) }
+        let word = try memory.readAlignedWord(at: base)
+        var cursor = base &+ 2
+        let offsetField = UInt32((word >> 6) & 31), widthField = UInt32(word & 31)
+        let offset = Int32(bitPattern: word & 0x0800 != 0 ? self[data: Int(offsetField & 7)] : offsetField)
+        let widthRaw = word & 0x20 != 0 ? self[data: Int(widthField & 7)] & 31 : widthField
+        let width = widthRaw == 0 ? 32 : Int(widthRaw)
+        let fieldMask: UInt64 = (UInt64(1) << UInt64(width)) - 1
+        let dn = Int((word >> 12) & 7)
+        var field: UInt64
+        if mode == 0 {
+            let shift = UInt32(offset) & 31
+            let value = self[data: register]
+            let rotated = shift == 0 ? value : value << shift | value >> (32 - shift)
+            field = UInt64(rotated >> UInt32(32 - width)) & fieldMask
+            let result = try finishBitField(operation: operation, field: field, width: width, offset: offset, dn: dn)
+            if let newField = result {
+                let place = UInt32(32 - width)
+                let cleared = rotated & ~UInt32(truncatingIfNeeded: fieldMask << UInt64(place))
+                let updated = cleared | UInt32(truncatingIfNeeded: (newField & fieldMask) << UInt64(place))
+                self[data: register] = shift == 0 ? updated : updated >> shift | updated << (32 - shift)
+            }
+            programCounter = cursor
+            return
+        }
+        guard case .memory(let address) = try operand(mode: mode, register: register, size: 1, cursor: &cursor,
+                                                      opcode: opcode, memory: &memory) else {
+            throw CPUError.unsupportedInstruction(opcode: opcode, address: programCounter)
+        }
+        let byteAddress = address &+ UInt32(bitPattern: offset >> 3)
+        let bitOffset = Int(offset & 7)
+        let byteCount = (bitOffset + width + 7) / 8
+        var window: UInt64 = 0
+        for index in 0..<byteCount {
+            window = window << 8 | UInt64(try memory.readByte(at: byteAddress &+ UInt32(index)))
+        }
+        let place = UInt64(byteCount * 8 - bitOffset - width)
+        field = (window >> place) & fieldMask
+        if let newField = try finishBitField(operation: operation, field: field, width: width, offset: offset, dn: dn) {
+            window = (window & ~(fieldMask << place)) | ((newField & fieldMask) << place)
+            for index in 0..<byteCount {
+                let byte = UInt8(truncatingIfNeeded: window >> UInt64((byteCount - 1 - index) * 8))
+                try memory.writeByte(byte, at: byteAddress &+ UInt32(index))
+            }
+        }
+        programCounter = cursor
+    }
+
+    /// Sets NZVC from the original field, updates Dn for EXTU/EXTS/FFO, and returns the new
+    /// field for CHG/CLR/SET/INS (nil when the destination is not modified).
+    @inlinable mutating func finishBitField(operation: Int, field: UInt64, width: Int, offset: Int32, dn: Int) throws -> UInt64? {
+        let fieldMask: UInt64 = (UInt64(1) << UInt64(width)) - 1
+        let msb = UInt64(1) << UInt64(width - 1)
+        let flagSource = operation == 7 ? UInt64(self[data: dn]) & fieldMask : field
+        status &= 0xFFF0
+        if flagSource == 0 { status |= 4 }
+        if flagSource & msb != 0 { status |= 8 }
+        switch operation {
+        case 1: self[data: dn] = UInt32(truncatingIfNeeded: field)
+        case 3:
+            let extended = field & msb != 0 ? field | ~fieldMask : field
+            self[data: dn] = UInt32(truncatingIfNeeded: extended)
+        case 5:
+            var index = 0
+            while index < width && field & (msb >> UInt64(index)) == 0 { index += 1 }
+            self[data: dn] = UInt32(bitPattern: offset &+ Int32(index))
+        case 2: return ~field & fieldMask
+        case 4: return 0
+        case 6: return fieldMask
+        case 7: return UInt64(self[data: dn]) & fieldMask
+        default: break
+        }
+        return nil
     }
 
     /// XNZVC for add/subtract; `compare` leaves X unchanged.
