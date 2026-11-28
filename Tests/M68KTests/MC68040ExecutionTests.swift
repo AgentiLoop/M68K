@@ -156,6 +156,129 @@ import M68K
         }
     }
 }
+@Test func mc68040NonIndexedControlAddresses() throws {
+    // Explicit EA encodings and signed results, independent of the decoder.
+    for register in 0..<8 {
+        for pc: UInt32 in [0x4080_0100, 0xFFFF_FFFE] {
+            for origin: UInt32 in [0x8123_4567, 0xFFFF_FFF0, 0] {
+                let forms: [(UInt16, [UInt16], UInt32)] = [
+                    (0x10 | UInt16(register), [], origin),
+                    (0x28 | UInt16(register), [0x8000], origin &- 0x8000),
+                    (0x28 | UInt16(register), [0x7FFF], origin &+ 0x7FFF),
+                    (0x38, [0x8000], 0xFFFF_8000), (0x38, [0x7FFF], 0x7FFF),
+                    (0x39, [0xFEDC, 0xBA98], 0xFEDC_BA98),
+                    (0x3A, [0x8000], pc &+ 2 &- 0x8000),
+                    (0x3A, [0x60], pc &+ 0x62)
+                ]
+                for (ea, extensions, target) in forms {
+                    for operation in 0..<10 {
+                        var bus = Execution040Bus()
+                        let opcode: UInt16 = operation == 0 ? 0x4EC0 : operation == 1 ? 0x4E80
+                            : 0x41C0 | UInt16((operation - 2) << 9)
+                        bus.put([opcode | ea] + extensions, at: pc)
+                        var cpu = MC68040()
+                        cpu.programCounter = pc
+                        cpu.statusRegister = 0x371F
+                        cpu[address: 7] = 0x9000_0205
+                        cpu[address: register] = origin
+                        var expected = cpu
+                        let returnPC = pc &+ UInt32(2 + extensions.count * 2)
+                        if operation >= 2 {
+                            expected[address: operation - 2] = target
+                            expected.programCounter = returnPC
+                        } else {
+                            expected.programCounter = target
+                            if operation == 1 { expected[address: 7] = cpu[address: 7] &- 4 }
+                        }
+                        try cpu.step(memory: &bus)
+                        #expect(cpu == expected)
+                        #expect(bus.accesses.filter { !$0.write }.count == extensions.count + 1)
+                        if operation == 1 {
+                            for byte in 0..<4 {
+                                #expect(bus.bytes[expected[address: 7] &+ UInt32(byte)] == UInt8(truncatingIfNeeded: returnPC >> (24 - byte * 8)))
+                            }
+                        } else { #expect(bus.accesses.allSatisfy { !$0.write }) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Test func mc68040JSRA7EveryStackBankAndAlignment() throws {
+    for status: UInt16 in [0, 0x1000, 0x2000, 0x3000] {
+        for stack: UInt32 in [0, 1, 2, 3, 0x8123_4500, 0x8123_4501, 0x8123_4502, 0x8123_4503] {
+            var bus = Execution040Bus()
+            bus.put([0x4E97], at: 0x100) // JSR (A7): target is the original A7.
+            var cpu = MC68040()
+            cpu.programCounter = 0x100
+            cpu.statusRegister = status | 0x1F
+            cpu.userStackPointer = 0x1111
+            cpu.interruptStackPointer = 0x2222
+            cpu.masterStackPointer = 0x3333
+            cpu[address: 7] = stack
+            var expected = cpu
+            expected.programCounter = stack
+            expected[address: 7] = stack &- 4
+            try cpu.step(memory: &bus)
+            #expect(cpu == expected)
+            let sizes = stack & 3 == 0 ? [4] : stack & 1 == 0 ? [2, 2] : [1, 2, 1]
+            #expect(bus.accesses.filter(\.write).map(\.size) == sizes)
+            if stack & 1 != 0 {
+                #expect(throws: CPUError.addressError(address: stack, isWrite: false)) { try cpu.step(memory: &bus) }
+                #expect(cpu == expected)
+            } else {
+                bus.put([0x4E75], at: stack)
+                expected[address: 7] = stack
+                expected.programCounter = 0x102
+                try cpu.step(memory: &bus)
+                #expect(cpu == expected)
+            }
+        }
+    }
+}
+
+@Test func mc68040ControlRejectsUnsupportedModesWithoutOperands() throws {
+    for operation: UInt16 in [0x4EC0, 0x4E80, 0x41C0, 0x4FC0] {
+        for ea: UInt16 in 0..<64 {
+            if (0x10...0x17).contains(ea) || (0x28...0x2F).contains(ea) || (0x38...0x3A).contains(ea) { continue }
+            var bus = Execution040Bus()
+            bus.put([operation | ea], at: 0x100)
+            var cpu = MC68040()
+            cpu.programCounter = 0x100
+            let before = cpu
+            #expect(throws: CPUError.unsupportedInstruction(opcode: operation | ea, address: 0x100)) { try cpu.step(memory: &bus) }
+            #expect(cpu == before)
+            #expect(bus.accesses.count == 1)
+        }
+    }
+}
+
+@Test func mc68040ControlBusFailuresPreserveCPUAndPriorWrites() throws {
+    for opcode: UInt16 in [0x4EB9, 0x4EF9, 0x41F9] {
+        for fail in 1...(opcode == 0x4EB9 ? 6 : 3) {
+            var bus = Execution040Bus()
+            bus.put([opcode, 0x8123, 0x4567], at: 0x100)
+            bus.put([0xAAAA, 0xAAAA], at: 0x201)
+            bus.failOnAccess = fail
+            var cpu = MC68040()
+            cpu.programCounter = 0x100
+            cpu[address: 7] = 0x205
+            let before = cpu
+            #expect(throws: Execution040Bus.Fault.access) { try cpu.step(memory: &bus) }
+            #expect(cpu == before)
+            #expect(bus.accesses.count == fail)
+            if fail == 6 {
+                #expect(bus.bytes[0x201] == 0)
+                #expect(bus.bytes[0x202] == 0)
+                #expect(bus.bytes[0x203] == 1)
+                #expect(bus.bytes[0x204] == 0xAA)
+            }
+        }
+    }
+}
+
+
 
 private struct Execution040Bus: M68KBus {
     enum Fault: Error { case access }
