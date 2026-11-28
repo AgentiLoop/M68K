@@ -235,6 +235,46 @@ public struct MC68040: Equatable, Sendable {
         var next = self
         next.programCounter = base
         switch opcode {
+        case 0xF300...0xF37F:
+            // MC68040UM 9.7.1: four-byte null/idle frames, supervisor only.
+            let restore = opcode & 0x40 != 0
+            let mode = Int((opcode >> 3) & 7), register = Int(opcode & 7)
+            let valid = mode == 2 || mode == 5 || mode == 6
+                || mode == (restore ? 3 : 4) || (mode == 7 && register <= (restore ? 3 : 1))
+            guard valid else { throw CPUError.unsupportedInstruction(opcode: opcode, address: programCounter) }
+            if status & 0x2000 == 0 {
+                try next.enterShortException(vector: 8, savedPC: programCounter, memory: &memory)
+                break
+            }
+            var cursor = base
+            guard case .memory(let address) = try next.operand(mode: mode, register: register, size: 4,
+                                                                cursor: &cursor, opcode: opcode, memory: &memory) else {
+                throw CPUError.unsupportedInstruction(opcode: opcode, address: programCounter)
+            }
+            if restore {
+                let header = try Self.readOperandLong(at: address, memory: &memory)
+                switch header >> 16 {
+                case 0:
+                    next.floatingPointRegisters = [FPRegister](repeating: FPRegister(), count: 8)
+                    next.floatingPointControl = 0
+                    next.floatingPointStatus = 0
+                    next.floatingPointInstructionAddress = 0
+                    next.floatingPointNull = true
+                case 0x4100:
+                    next.floatingPointNull = false
+                case 0x4130, 0x4160:
+                    // Pending-operation frames need exception/pipeline emulation, not an idle restore.
+                    throw CPUError.unsupportedInstruction(opcode: opcode, address: programCounter)
+                default:
+                    next = self
+                    try next.enterShortException(vector: 14, savedPC: programCounter, memory: &memory)
+                    self = next
+                    return
+                }
+            } else {
+                try Self.writeOperandLong(floatingPointNull ? 0 : 0x4100_0000, at: address, memory: &memory)
+            }
+            next.programCounter = cursor
         case 0x4E71: break // NOP
         case 0xF548...0xF54F, 0xF568...0xF56F:
             // PTESTW/PTESTR (An) (MC68040UM 3.5): translate using DFC and set MMUSR.
