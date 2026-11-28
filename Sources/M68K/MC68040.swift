@@ -19,6 +19,13 @@ public struct MC68040: Equatable, Sendable {
     @usableFromInline var instructionTranslation1: UInt32 = 0
     @usableFromInline var dataTranslation0: UInt32 = 0
     @usableFromInline var dataTranslation1: UInt32 = 0
+    /// User and supervisor root pointers (MC68040UM 3.1.1); 512-byte aligned.
+    public var userRootPointer: UInt32 = 0 { didSet { userRootPointer &= 0xFFFF_FE00; translationCache.flush() } }
+    public var supervisorRootPointer: UInt32 = 0 { didSet { supervisorRootPointer &= 0xFFFF_FE00; translationCache.flush() } }
+    /// MMU status register; PTEST is not implemented, so only MOVEC changes it.
+    public var mmuStatusRegister: UInt32 = 0
+    /// Host-side page translation cache (no ATC timing/capacity semantics).
+    @usableFromInline var translationCache = MC68040TranslationCache()
     /// Set by STOP; cleared when an interrupt is accepted.
     @usableFromInline var stopped = false
     @inlinable public var isStopped: Bool { stopped }
@@ -41,25 +48,25 @@ public struct MC68040: Equatable, Sendable {
     /// With TC disabled, addresses remain physical; cache/UPA signals are not modelled.
     @inlinable public var instructionTransparentTranslationRegister0: UInt32 {
         get { instructionTranslation0 }
-        set { instructionTranslation0 = newValue & 0xFFFF_E364 }
+        set { instructionTranslation0 = newValue & 0xFFFF_E364; translationCache.flush() }
     }
     @inlinable public var instructionTransparentTranslationRegister1: UInt32 {
         get { instructionTranslation1 }
-        set { instructionTranslation1 = newValue & 0xFFFF_E364 }
+        set { instructionTranslation1 = newValue & 0xFFFF_E364; translationCache.flush() }
     }
     @inlinable public var dataTransparentTranslationRegister0: UInt32 {
         get { dataTranslation0 }
-        set { dataTranslation0 = newValue & 0xFFFF_E364 }
+        set { dataTranslation0 = newValue & 0xFFFF_E364; translationCache.flush() }
     }
     @inlinable public var dataTransparentTranslationRegister1: UInt32 {
         get { dataTranslation1 }
-        set { dataTranslation1 = newValue & 0xFFFF_E364 }
+        set { dataTranslation1 = newValue & 0xFFFF_E364; translationCache.flush() }
     }
 
     /// TC enable/page-size state (MC68040UM 3.1.2), not address translation.
     @inlinable public var translationControlRegister: UInt32 {
         get { translationControl }
-        set { translationControl = newValue & 0xC000 }
+        set { translationControl = newValue & 0xC000; translationCache.flush() }
     }
 
     /// CACR enable bits only (MC68040UM 4.2); cache storage/timing is not modelled.
@@ -152,14 +159,18 @@ public struct MC68040: Equatable, Sendable {
     /// instruction addresses throw host diagnostics, not emulated exceptions. An odd
     /// branch/return target faults on the next step (no prefetch is modelled).
     /// CPU state commits only on success; bus reads and partial writes cannot be undone.
+    /// With TC.E set, every access is translated by `MC68040TranslatingBus` (transparent
+    /// translation registers, then the page tables); otherwise addresses are physical.
     @inlinable public mutating func step<Bus: M68KBus>(memory: inout Bus) throws {
-        guard translationControl & 0x8000 == 0 else { throw ExecutionError.addressTranslationNotImplemented }
-        // Conservative subset boundary, not an address-match check or guest access fault.
-        // Stop even on reads/nonmatching addresses until write protection is implemented.
-        guard ![instructionTranslation0, instructionTranslation1, dataTranslation0, dataTranslation1]
-            .contains(where: { $0 & 0x8004 == 0x8004 }) else {
-            throw ExecutionError.transparentTranslationProtectionNotImplemented
+        guard translationControl & 0x8000 != 0 else { return try execute(memory: &memory) }
+        let supervisor = status & 0x2000 != 0
+        try withUnsafeMutablePointer(to: &memory) { pointer in
+            var translated = MC68040TranslatingBus(base: pointer, cpu: self, supervisor: supervisor)
+            try execute(memory: &translated)
         }
+    }
+
+    @inlinable mutating func execute<Bus: M68KBus>(memory: inout Bus) throws {
         guard !stopped else { return }
         guard status & 0xC000 == 0 else { throw ExecutionError.traceNotImplemented }
         let opcode = try memory.readAlignedWord(at: programCounter)
@@ -170,9 +181,11 @@ public struct MC68040: Equatable, Sendable {
         case 0x4E71: break // NOP
         case 0xF500...0xF51F:
             // PFLUSHN/PFLUSH/PFLUSHAN/PFLUSHA (MC68040UM 3.4.1): privileged; this core has no
-            // address translation cache, so there is nothing to invalidate.
+            // architectural ATC; the host translation cache is simply flushed.
             if status & 0x2000 == 0 {
                 try next.enterShortException(vector: 8, savedPC: programCounter, memory: &memory)
+            } else {
+                next.translationCache.flush()
             }
         case 0x4AFC: // ILLEGAL
             try next.enterShortException(vector: 4, savedPC: programCounter, memory: &memory)
@@ -417,6 +430,9 @@ public struct MC68040: Equatable, Sendable {
             case 0x006: value = dataTransparentTranslationRegister0
             case 0x007: value = dataTransparentTranslationRegister1
             case 0x800: value = userStackPointer
+            case 0x805: value = mmuStatusRegister
+            case 0x806: value = userRootPointer
+            case 0x807: value = supervisorRootPointer
             case 0x801: value = vectorBaseRegister
             case 0x803: value = masterStackPointer
             case 0x804: value = interruptStackPointer
@@ -436,6 +452,9 @@ public struct MC68040: Equatable, Sendable {
                 case 0x006: next.dataTransparentTranslationRegister0 = source
                 case 0x007: next.dataTransparentTranslationRegister1 = source
                 case 0x800: next.userStackPointer = source
+                case 0x805: next.mmuStatusRegister = source
+                case 0x806: next.userRootPointer = source
+                case 0x807: next.supervisorRootPointer = source
                 case 0x801: next.vectorBaseRegister = source
                 case 0x803: next.masterStackPointer = source
                 default: next.interruptStackPointer = source
@@ -1327,6 +1346,7 @@ public struct MC68040: Equatable, Sendable {
         instructionTranslation1 &= ~0x8000
         dataTranslation0 &= ~0x8000
         dataTranslation1 &= ~0x8000
+        translationCache.flush()
         interruptStackPointer = stackPointer
         programCounter = entry
     }

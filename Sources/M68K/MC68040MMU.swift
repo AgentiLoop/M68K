@@ -1,0 +1,133 @@
+/// MC68040 address translation (MC68040UM section 3): transparent translation registers,
+/// then the three-level root/pointer/page tables for 4 KB or 8 KB pages, with indirect page
+/// descriptors and U/M history bits. Not modelled: instruction vs data TTR distinction (all
+/// four TTRs apply to every access), cache modes, ATC capacity, PTEST/MMUSR, and the
+/// access-error exception — an invalid or protected translation throws `MC68040TranslationFault`.
+public struct MC68040TranslationFault: Error, Equatable {
+    public let address: UInt32
+    public let isWrite: Bool
+    public let supervisor: Bool
+
+    @inlinable public init(address: UInt32, isWrite: Bool, supervisor: Bool) {
+        self.address = address
+        self.isWrite = isWrite
+        self.supervisor = supervisor
+    }
+}
+
+/// Host cache of completed page walks; shared by copies of a CPU value, flushed whenever
+/// TC, a root pointer or a TTR changes and by PFLUSH. Equality ignores it.
+public final class MC68040TranslationCache: Equatable, @unchecked Sendable {
+    @usableFromInline struct Entry {
+        @usableFromInline var physicalPage: UInt32
+        @usableFromInline var writable: Bool
+        @usableFromInline var modified: Bool
+        @inlinable init(physicalPage: UInt32, writable: Bool, modified: Bool) {
+            self.physicalPage = physicalPage
+            self.writable = writable
+            self.modified = modified
+        }
+    }
+    @usableFromInline var entries: [UInt64: Entry] = [:]
+
+    @inlinable public init() {}
+    @inlinable public func flush() { if !entries.isEmpty { entries.removeAll(keepingCapacity: true) } }
+    public static func == (lhs: MC68040TranslationCache, rhs: MC68040TranslationCache) -> Bool { true }
+}
+
+public struct MC68040TranslatingBus<Base: M68KBus>: M68KBus {
+    @usableFromInline let base: UnsafeMutablePointer<Base>
+    @usableFromInline let transparent: [UInt32]
+    @usableFromInline let rootPointer: UInt32
+    @usableFromInline let largePages: Bool
+    @usableFromInline let supervisor: Bool
+    @usableFromInline let cache: MC68040TranslationCache
+
+    @inlinable init(base: UnsafeMutablePointer<Base>, cpu: MC68040, supervisor: Bool) {
+        self.base = base
+        transparent = [cpu.instructionTranslation0, cpu.instructionTranslation1, cpu.dataTranslation0, cpu.dataTranslation1]
+        rootPointer = supervisor ? cpu.supervisorRootPointer : cpu.userRootPointer
+        largePages = cpu.translationControl & 0x4000 != 0
+        self.supervisor = supervisor
+        cache = cpu.translationCache
+    }
+
+    @inlinable func fault(_ address: UInt32, _ write: Bool) -> MC68040TranslationFault {
+        MC68040TranslationFault(address: address, isWrite: write, supervisor: supervisor)
+    }
+
+    @inlinable mutating func translate(_ address: UInt32, write: Bool) throws -> UInt32 {
+        for register in transparent where register & 0x8000 != 0 {
+            let mask = (register >> 16) & 0xFF
+            guard (address >> 24) | mask == (register >> 24) | mask else { continue }
+            let field = (register >> 13) & 3
+            guard field >= 2 || (field == 1) == supervisor else { continue }
+            if write && register & 4 != 0 { throw fault(address, write) }
+            return address
+        }
+        let pageShift: UInt32 = largePages ? 13 : 12
+        let key = UInt64(supervisor ? 1 : 0) << 32 | UInt64(address >> pageShift)
+        let offset = address & ((1 << pageShift) - 1)
+        if let entry = cache.entries[key], !write || (entry.writable && entry.modified) {
+            return entry.physicalPage | offset
+        }
+        let entry = try walk(address, write: write)
+        cache.entries[key] = entry
+        return entry.physicalPage | offset
+    }
+
+    @inlinable mutating func descriptor(at address: UInt32, setting bits: UInt32) throws -> UInt32 {
+        let value = try base.pointee.readLong(at: address)
+        if value & bits != bits { try base.pointee.writeLong(value | bits, at: address) }
+        return value | bits
+    }
+
+    @inlinable mutating func walk(_ address: UInt32, write: Bool) throws -> MC68040TranslationCache.Entry {
+        var writeProtected = false
+        let root = try base.pointee.readLong(at: rootPointer &+ (address >> 25) * 4)
+        guard root & 2 != 0 else { throw fault(address, write) }
+        let rootDescriptor = try descriptor(at: rootPointer &+ (address >> 25) * 4, setting: 8)
+        writeProtected = writeProtected || rootDescriptor & 4 != 0
+        let pointerTable = rootDescriptor & 0xFFFF_FE00
+        let pointerAddress = pointerTable &+ ((address >> 18) & 0x7F) * 4
+        let pointer = try base.pointee.readLong(at: pointerAddress)
+        guard pointer & 2 != 0 else { throw fault(address, write) }
+        let pointerDescriptor = try descriptor(at: pointerAddress, setting: 8)
+        writeProtected = writeProtected || pointerDescriptor & 4 != 0
+        let pageTable = pointerDescriptor & (largePages ? 0xFFFF_FF80 : 0xFFFF_FF00)
+        var pageAddress = pageTable &+ (largePages ? (address >> 13) & 0x1F : (address >> 12) & 0x3F) * 4
+        var page = try base.pointee.readLong(at: pageAddress)
+        if page & 3 == 2 { // indirect descriptor
+            pageAddress = page & 0xFFFF_FFFC
+            page = try base.pointee.readLong(at: pageAddress)
+            guard page & 3 == 1 || page & 3 == 3 else { throw fault(address, write) }
+        }
+        guard page & 3 != 0 else { throw fault(address, write) }
+        if page & 0x80 != 0 && !supervisor { throw fault(address, write) }
+        writeProtected = writeProtected || page & 4 != 0
+        if write && writeProtected { throw fault(address, write) }
+        page = try descriptor(at: pageAddress, setting: write ? 0x18 : 0x08)
+        return .init(physicalPage: page & (largePages ? 0xFFFF_E000 : 0xFFFF_F000),
+                     writable: !writeProtected, modified: page & 0x10 != 0)
+    }
+
+    @inlinable public mutating func readByte(at address: UInt32) throws -> UInt8 {
+        try base.pointee.readByte(at: translate(address, write: false))
+    }
+    @inlinable public mutating func readWord(at address: UInt32) throws -> UInt16 {
+        try base.pointee.readWord(at: translate(address, write: false))
+    }
+    @inlinable public mutating func readLong(at address: UInt32) throws -> UInt32 {
+        try base.pointee.readLong(at: translate(address, write: false))
+    }
+    @inlinable public mutating func writeByte(_ value: UInt8, at address: UInt32) throws {
+        try base.pointee.writeByte(value, at: translate(address, write: true))
+    }
+    @inlinable public mutating func writeWord(_ value: UInt16, at address: UInt32) throws {
+        try base.pointee.writeWord(value, at: translate(address, write: true))
+    }
+    @inlinable public mutating func writeLong(_ value: UInt32, at address: UInt32) throws {
+        try base.pointee.writeLong(value, at: translate(address, write: true))
+    }
+    @inlinable public mutating func resetDevices() { base.pointee.resetDevices() }
+}

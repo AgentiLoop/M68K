@@ -59,7 +59,7 @@ import M68K
 
 @Test func mc68040MOVECUnsupportedSelectorsAndFetchFailures() throws {
     for opcode: UInt16 in [0x4E7A, 0x4E7B] {
-        for selector: UInt16 in 0..<4096 where ![2, 3, 4, 5, 6, 7, 0x800, 0x801, 0x803, 0x804].contains(selector) {
+        for selector: UInt16 in 0..<4096 where ![2, 3, 4, 5, 6, 7, 0x800, 0x801, 0x803, 0x804, 0x805, 0x806, 0x807].contains(selector) {
             var cpu = MC68040()
             let before = cpu
             var bus = MOVEC040Bus(words: [0: opcode, 2: 0xF000 | selector])
@@ -175,10 +175,7 @@ import M68K
                 #expect(bus.accesses == [0xFFFF_FFFE, 0])
                 bus = MOVEC040Bus(words: [2: 0x4E7A, 4: UInt16(general << 12) | 3])
                 if value & 0x8000 != 0 {
-                    #expect(throws: MC68040.ExecutionError.addressTranslationNotImplemented) { try cpu.step(memory: &bus) }
-                    #expect(cpu == expected)
-                    #expect(bus.accesses.isEmpty)
-                    // Host clears E to allow testing register readback without claiming translation.
+                    // Host clears E so readback runs untranslated (paged translation is tested separately).
                     cpu.translationControlRegister &= 0x4000
                 }
                 expected = cpu
@@ -319,11 +316,8 @@ private var ttr040Controls: [(UInt16, WritableKeyPath<MC68040, UInt32>)] { [
                 cpu[keyPath: key] = value
                 let before = cpu
                 var bus = MOVEC040Bus(words: [0: 0x4E71])
-                if value & 0x8004 == 0x8004 {
-                    #expect(throws: MC68040.ExecutionError.transparentTranslationProtectionNotImplemented) { try cpu.step(memory: &bus) }
-                    #expect(cpu == before)
-                    #expect(bus.accesses.isEmpty)
-                } else {
+                // With TC disabled TTRs (including W) have no effect on physical accesses.
+                do {
                     try cpu.step(memory: &bus)
                     var expected = before
                     expected.programCounter = 2
@@ -337,9 +331,10 @@ private var ttr040Controls: [(UInt16, WritableKeyPath<MC68040, UInt32>)] { [
         cpu.translationControlRegister = 0x8000
         let before = cpu
         var bus = MOVEC040Bus()
-        #expect(throws: MC68040.ExecutionError.addressTranslationNotImplemented) { try cpu.step(memory: &bus) }
+        // A matching enabled TTR translates the fetch at 0 identically, without a table walk.
+        #expect(throws: MOVEC040Bus.Fault.access) { try cpu.step(memory: &bus) }
         #expect(cpu == before)
-        #expect(bus.accesses.isEmpty) // TTRs do not bypass the unimplemented paged-MMU guard.
+        #expect(bus.accesses == [0])
     }
 }
 
