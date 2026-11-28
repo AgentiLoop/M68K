@@ -122,6 +122,44 @@ public struct MC68040: Equatable, Sendable {
                 }
                 next.programCounter = target
             }
+        case _ where opcode & 0xFFC0 == 0x46C0:
+            // MOVE <ea>,SR: non-indexed data modes (M68000PRM 6-19–6-20).
+            let mode = (opcode >> 3) & 7
+            let register = Int(opcode & 7)
+            guard mode == 0 || (2...5).contains(mode) || (mode == 7 && [0, 1, 2, 4].contains(register)) else {
+                throw CPUError.unsupportedInstruction(opcode: opcode, address: programCounter)
+            }
+            if status & 0x2000 == 0 {
+                try next.enterShortException(vector: 8, savedPC: programCounter, memory: &memory)
+                break
+            }
+            let value: UInt16
+            if mode == 0 {
+                value = UInt16(truncatingIfNeeded: self[data: register])
+            } else if mode == 7 && register == 4 {
+                value = try memory.readAlignedWord(at: base)
+                next.programCounter = base &+ 2
+            } else {
+                let address: UInt32
+                if (2...4).contains(mode) {
+                    address = self[address: register] &- (mode == 4 ? 2 : 0)
+                    if mode == 3 { next[address: register] = address &+ 2 }
+                    if mode == 4 { next[address: register] = address }
+                } else if mode == 5 || register == 0 || register == 2 {
+                    let displacement = UInt32(bitPattern: Int32(Int16(bitPattern: try memory.readAlignedWord(at: base))))
+                    let origin: UInt32 = mode == 5 ? self[address: register] : register == 2 ? base : 0
+                    address = origin &+ displacement
+                    next.programCounter = base &+ 2
+                } else {
+                    let high = try memory.readAlignedWord(at: base)
+                    let low = try memory.readAlignedWord(at: base &+ 2)
+                    address = UInt32(high) << 16 | UInt32(low)
+                    next.programCounter = base &+ 4
+                }
+                value = try Self.readOperandWord(at: address, memory: &memory)
+            }
+            // Commit source A7 updates to its original bank before changing S/M.
+            next.statusRegister = value
         case 0x4E40...0x4E4F:
             try next.enterShortException(vector: 32 + (opcode & 15), savedPC: base, memory: &memory)
         case 0x4E60...0x4E6F, 0x4E70, 0x4E73:
