@@ -59,7 +59,7 @@ import M68K
 
 @Test func mc68040MOVECUnsupportedSelectorsAndFetchFailures() throws {
     for opcode: UInt16 in [0x4E7A, 0x4E7B] {
-        for selector: UInt16 in 0..<4096 where ![2, 0x800, 0x801, 0x803, 0x804].contains(selector) {
+        for selector: UInt16 in 0..<4096 where ![2, 3, 0x800, 0x801, 0x803, 0x804].contains(selector) {
             var cpu = MC68040()
             let before = cpu
             var bus = MOVEC040Bus(words: [0: opcode, 2: 0xF000 | selector])
@@ -156,6 +156,87 @@ import M68K
     #expect(cpu == expected) // RESET instruction is external-device reset only.
     #expect(bus.resets == 1)
 }
+@Test func mc68040TranslationControlTransfersAndGuard() throws {
+    for master: UInt16 in [0, 0x1000] {
+        for general in 0..<16 {
+            for value: UInt32 in [0, 0x4000, 0x8000, 0xC000, 0xFFFF_3FFF, .max] {
+                var cpu = MC68040()
+                cpu.statusRegister = 0x271F | master
+                cpu.programCounter = 0xFFFF_FFFE
+                if general < 8 { cpu[data: general] = value }
+                else { cpu[address: general - 8] = value }
+                var expected = cpu
+                expected.translationControlRegister = value
+                expected.programCounter = 2
+                var bus = MOVEC040Bus(words: [0xFFFF_FFFE: 0x4E7B, 0: UInt16(general << 12) | 3])
+                try cpu.step(memory: &bus)
+                #expect(cpu == expected)
+                #expect(cpu.translationControlRegister == value & 0xC000)
+                #expect(bus.accesses == [0xFFFF_FFFE, 0])
+                bus = MOVEC040Bus(words: [2: 0x4E7A, 4: UInt16(general << 12) | 3])
+                if value & 0x8000 != 0 {
+                    #expect(throws: MC68040.ExecutionError.addressTranslationNotImplemented) { try cpu.step(memory: &bus) }
+                    #expect(cpu == expected)
+                    #expect(bus.accesses.isEmpty)
+                    // Host clears E to allow testing register readback without claiming translation.
+                    cpu.translationControlRegister &= 0x4000
+                }
+                expected = cpu
+                let result = value & 0x4000
+                if general < 8 { expected[data: general] = result }
+                else { expected[address: general - 8] = result }
+                expected.programCounter = 6
+                try cpu.step(memory: &bus)
+                #expect(cpu == expected)
+                #expect(bus.accesses == [2, 4])
+            }
+        }
+    }
+    for opcode: UInt16 in [0x4E7A, 0x4E7B] {
+        for fail in 1...2 {
+            var cpu = MC68040()
+            cpu.translationControlRegister = 0x4000
+            cpu[data: 0] = .max
+            let before = cpu
+            var bus = MOVEC040Bus(words: [0: opcode, 2: 3], fail: fail)
+            #expect(throws: MOVEC040Bus.Fault.access) { try cpu.step(memory: &bus) }
+            #expect(cpu == before)
+        }
+    }
+}
+
+@Test func mc68040TranslationControlMaskResetAndDisabledExecution() throws {
+    for value: UInt32 in 0...0xFFFF {
+        var cpu = MC68040()
+        cpu.translationControlRegister = 0xFFFF_0000 | value
+        #expect(cpu.translationControlRegister == value & 0xC000)
+    }
+    for control: UInt32 in [0, 0x4000, 0x8000, 0xC000] {
+        var initial = MC68040()
+        initial.translationControlRegister = control
+        initial.programCounter = 0x1234
+        for fail in 1...2 {
+            var cpu = initial
+            var bus = MOVEC040Bus(words: [0: 0, 2: 0x800, 4: 0, 6: 0x100], fail: fail)
+            #expect(throws: MOVEC040Bus.Fault.access) { try cpu.reset(memory: &bus) }
+            #expect(cpu == initial)
+        }
+        var cpu = initial
+        var bus = MOVEC040Bus(words: [0: 0, 2: 0x800, 4: 0, 6: 0x100, 0x100: 0x4E70])
+        try cpu.reset(memory: &bus)
+        var expected = initial
+        expected.translationControlRegister = control & 0x4000
+        expected.interruptStackPointer = 0x800
+        expected.programCounter = 0x100
+        #expect(cpu == expected)
+        try cpu.step(memory: &bus)
+        expected.programCounter = 0x102
+        #expect(cpu == expected)
+        #expect(bus.resets == 1)
+    }
+}
+
+
 
 private struct MOVEC040Bus: M68KBus {
     enum Fault: Error { case access }
