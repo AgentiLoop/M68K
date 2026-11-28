@@ -54,8 +54,8 @@ extension MC68040 {
                                                           cursor: &cursor, opcode: opcode, memory: &memory) else { throw invalid }
             for (index, fp) in selected.enumerated() {
                 let address = address &+ UInt32(index * 12)
-                if store { try Self.writeExtended(floatingPointRegisters[fp], at: address, memory: &memory) }
-                else { floatingPointRegisters[fp] = try Self.readExtended(at: address, memory: &memory) }
+                if store { try Self.writeExtended(fpRegisters[fp], at: address, memory: &memory) }
+                else { fpRegisters[fp] = try Self.readExtended(at: address, memory: &memory) }
             }
         } else if word & 0xE000 == 0x6000 {
             // Extended stores are bit-exact; other destination formats remain explicit stops.
@@ -63,7 +63,7 @@ extension MC68040 {
                   mode != 7 || register <= 1 else { throw invalid }
             guard case .memory(let address) = try operand(mode: mode, register: register, size: 12,
                                                           cursor: &cursor, opcode: opcode, memory: &memory) else { throw invalid }
-            let value = floatingPointRegisters[Int((word >> 7) & 7)]
+            let value = fpRegisters[Int((word >> 7) & 7)]
             try Self.writeExtended(value, at: address, memory: &memory)
             floatingPointInstructionAddress = instructionAddress
         } else if word & 0xA000 == 0 {
@@ -92,7 +92,7 @@ extension MC68040 {
             let source: FPRegister
             if word & 0x4000 == 0 {
                 guard opcode & 0x3F == 0 else { throw invalid }
-                source = floatingPointRegisters[Int((word >> 10) & 7)]
+                source = fpRegisters[Int((word >> 10) & 7)]
             } else {
                 let format = Int((word >> 10) & 7)
                 guard [0, 1, 2, 4, 5, 6].contains(format), mode != 1,
@@ -130,14 +130,14 @@ extension MC68040 {
             let condition: UInt32
             if operation == 0x38 {
                 result = nil
-                condition = try FPRegister.compare(floatingPointRegisters[destination], source, flags: &flags)
+                condition = try FPRegister.compare(fpRegisters[destination], source, flags: &flags)
             } else if operation == 0x3A {
                 try source.checkedNormal()
                 result = nil
                 condition = source.quieted(flags: &flags).conditionCodes
             } else {
                 result = try FPRegister.calculate(operation, source: source,
-                    destination: floatingPointRegisters[destination], precision: precision,
+                    destination: fpRegisters[destination], precision: precision,
                     mode: Int((floatingPointControl >> 4) & 3), flags: &flags)
                 condition = result!.conditionCodes
             }
@@ -145,7 +145,7 @@ extension MC68040 {
             if flags & floatingPointControl & 0xFF00 != 0 { throw FPUError.enabledException(flags) }
             floatingPointStatus = (floatingPointStatus & 0x00FF_00F8) | condition | flags
             floatingPointInstructionAddress = instructionAddress
-            if let result { floatingPointRegisters[destination] = result }
+            if let result { fpRegisters[destination] = result }
         } else {
             throw invalid
         }

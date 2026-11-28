@@ -51,6 +51,17 @@ public final class MC68040TranslationCache: Equatable, @unchecked Sendable {
         }
     }
     public static func == (lhs: MC68040TranslationCache, rhs: MC68040TranslationCache) -> Bool { true }
+
+    /// Unretained reference shared by every copy of one `MC68040()` value. Copying a CPU
+    /// happens on every instruction; a strong reference would retain and release each time.
+    /// The cache is deliberately never freed (one small allocation per CPU created).
+    @usableFromInline struct Handle: Equatable, @unchecked Sendable {
+        @usableFromInline let reference: Unmanaged<MC68040TranslationCache>
+        @inlinable init() { reference = .passRetained(MC68040TranslationCache()) }
+        @inlinable var cache: MC68040TranslationCache { reference.takeUnretainedValue() }
+        @inlinable var slots: UnsafeMutablePointer<Slot> { reference._withUnsafeGuaranteedRef { $0.slots } }
+        @inlinable static func == (lhs: Handle, rhs: Handle) -> Bool { true }
+    }
 }
 
 public struct MC68040TranslatingBus<Base: M68KBus>: M68KBus {
@@ -61,7 +72,8 @@ public struct MC68040TranslatingBus<Base: M68KBus>: M68KBus {
     @usableFromInline let supervisorRoot: UInt32
     @usableFromInline let largePages: Bool
     @usableFromInline var supervisor: Bool
-    @usableFromInline let cache: MC68040TranslationCache
+    @usableFromInline let cache: MC68040TranslationCache.Handle
+    @usableFromInline let slots: UnsafeMutablePointer<MC68040TranslationCache.Slot>
     @usableFromInline let enabled: Bool
 
     @inlinable init(base: UnsafeMutablePointer<Base>, cpu: MC68040, supervisor: Bool, enabled: Bool = true) {
@@ -74,6 +86,7 @@ public struct MC68040TranslatingBus<Base: M68KBus>: M68KBus {
         largePages = cpu.translationControl & 0x4000 != 0
         self.supervisor = supervisor
         cache = cpu.translationCache
+        slots = cache.slots
     }
 
     @inlinable func fault(_ address: UInt32, _ write: Bool) -> MC68040TranslationFault {
@@ -106,18 +119,18 @@ public struct MC68040TranslatingBus<Base: M68KBus>: M68KBus {
         let offset = address & ((1 << pageShift) - 1)
         // Front cache avoids hashing on repeated instruction/data page accesses. Keep
         // the backing cache so collisions do not change guest-visible flush semantics.
-        let slot = cache.slots.advanced(by: Int(key & 255))
+        let slot = slots.advanced(by: Int(key & 255))
         if slot.pointee.key == key {
             let entry = slot.pointee.entry
             if !write || (entry.writable && entry.modified) { return entry.physicalPage | offset }
         }
-        if let entry = cache.entries[key], !write || (entry.writable && entry.modified) {
+        if let entry = cache.cache.entries[key], !write || (entry.writable && entry.modified) {
             slot.pointee.key = key
             slot.pointee.entry = entry
             return entry.physicalPage | offset
         }
         let entry = try walk(address, write: write)
-        cache.entries[key] = entry
+        cache.cache.entries[key] = entry
         slot.pointee.key = key
         slot.pointee.entry = entry
         return entry.physicalPage | offset

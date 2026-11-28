@@ -14,7 +14,37 @@ public struct MC68040: Equatable, Sendable {
             self.significand = significand
         }
     }
-    public var floatingPointRegisters = [FPRegister](repeating: FPRegister(), count: 8)
+    /// FP0–FP7 stored inline: the CPU value is copied for every instruction (state commits
+    /// only on success), and an array here would cost reference counting on each copy.
+    @usableFromInline struct FPRegisterFile: Equatable, Sendable {
+        @usableFromInline var storage = (FPRegister(), FPRegister(), FPRegister(), FPRegister(),
+                                         FPRegister(), FPRegister(), FPRegister(), FPRegister())
+        @inlinable init() {}
+        @inlinable subscript(index: Int) -> FPRegister {
+            get {
+                precondition((0..<8).contains(index))
+                return withUnsafeBytes(of: storage) {
+                    $0.load(fromByteOffset: index * MemoryLayout<FPRegister>.stride, as: FPRegister.self)
+                }
+            }
+            set {
+                precondition((0..<8).contains(index))
+                withUnsafeMutableBytes(of: &storage) {
+                    $0.storeBytes(of: newValue, toByteOffset: index * MemoryLayout<FPRegister>.stride, as: FPRegister.self)
+                }
+            }
+        }
+        @inlinable static func == (lhs: Self, rhs: Self) -> Bool { (0..<8).allSatisfy { lhs[$0] == rhs[$0] } }
+    }
+    @usableFromInline var fpRegisters = FPRegisterFile()
+    /// Host/debugger access to FP0–FP7; assignment requires exactly eight registers.
+    public var floatingPointRegisters: [FPRegister] {
+        get { (0..<8).map { fpRegisters[$0] } }
+        set {
+            precondition(newValue.count == 8)
+            for index in 0..<8 { fpRegisters[index] = newValue[index] }
+        }
+    }
     public var floatingPointControl: UInt32 = 0
     public var floatingPointStatus: UInt32 = 0
     public var floatingPointInstructionAddress: UInt32 = 0
@@ -35,15 +65,16 @@ public struct MC68040: Equatable, Sendable {
     @usableFromInline var dataTranslation0: UInt32 = 0
     @usableFromInline var dataTranslation1: UInt32 = 0
     /// User and supervisor root pointers (MC68040UM 3.1.1); 512-byte aligned.
-    public var userRootPointer: UInt32 = 0 { didSet { userRootPointer &= 0xFFFF_FE00; translationCache.flush() } }
-    public var supervisorRootPointer: UInt32 = 0 { didSet { supervisorRootPointer &= 0xFFFF_FE00; translationCache.flush() } }
+    public var userRootPointer: UInt32 = 0 { didSet { userRootPointer &= 0xFFFF_FE00; translationCache.cache.flush() } }
+    public var supervisorRootPointer: UInt32 = 0 { didSet { supervisorRootPointer &= 0xFFFF_FE00; translationCache.cache.flush() } }
     /// MMU status register; PTEST is not implemented, so only MOVEC changes it.
     public var mmuStatusRegister: UInt32 = 0
     /// Source/destination function code registers (3 bits); MOVES is not implemented.
     public var sourceFunctionCode: UInt32 = 0 { didSet { sourceFunctionCode &= 7 } }
     public var destinationFunctionCode: UInt32 = 0 { didSet { destinationFunctionCode &= 7 } }
-    /// Host-side page translation cache (no ATC timing/capacity semantics).
-    @usableFromInline var translationCache = MC68040TranslationCache()
+    /// Host-side page translation cache (no ATC timing/capacity semantics), held unretained
+    /// so that the per-instruction copies of this value need no reference counting.
+    @usableFromInline var translationCache = MC68040TranslationCache.Handle()
     /// Set by STOP; cleared when an interrupt is accepted.
     @usableFromInline var stopped = false
     @inlinable public var isStopped: Bool { stopped }
@@ -53,25 +84,25 @@ public struct MC68040: Equatable, Sendable {
     /// With TC disabled, addresses remain physical; cache/UPA signals are not modelled.
     @inlinable public var instructionTransparentTranslationRegister0: UInt32 {
         get { instructionTranslation0 }
-        set { instructionTranslation0 = newValue & 0xFFFF_E364; translationCache.flush() }
+        set { instructionTranslation0 = newValue & 0xFFFF_E364; translationCache.cache.flush() }
     }
     @inlinable public var instructionTransparentTranslationRegister1: UInt32 {
         get { instructionTranslation1 }
-        set { instructionTranslation1 = newValue & 0xFFFF_E364; translationCache.flush() }
+        set { instructionTranslation1 = newValue & 0xFFFF_E364; translationCache.cache.flush() }
     }
     @inlinable public var dataTransparentTranslationRegister0: UInt32 {
         get { dataTranslation0 }
-        set { dataTranslation0 = newValue & 0xFFFF_E364; translationCache.flush() }
+        set { dataTranslation0 = newValue & 0xFFFF_E364; translationCache.cache.flush() }
     }
     @inlinable public var dataTransparentTranslationRegister1: UInt32 {
         get { dataTranslation1 }
-        set { dataTranslation1 = newValue & 0xFFFF_E364; translationCache.flush() }
+        set { dataTranslation1 = newValue & 0xFFFF_E364; translationCache.cache.flush() }
     }
 
     /// TC enable/page-size state (MC68040UM 3.1.2), not address translation.
     @inlinable public var translationControlRegister: UInt32 {
         get { translationControl }
-        set { translationControl = newValue & 0xC000; translationCache.flush() }
+        set { translationControl = newValue & 0xC000; translationCache.cache.flush() }
     }
 
     /// CACR enable bits only (MC68040UM 4.2); cache storage/timing is not modelled.
@@ -257,7 +288,7 @@ public struct MC68040: Equatable, Sendable {
                 let header = try Self.readOperandLong(at: address, memory: &memory)
                 switch header >> 16 {
                 case 0:
-                    next.floatingPointRegisters = [FPRegister](repeating: FPRegister(), count: 8)
+                    next.fpRegisters = FPRegisterFile()
                     next.floatingPointControl = 0
                     next.floatingPointStatus = 0
                     next.floatingPointInstructionAddress = 0
@@ -297,7 +328,7 @@ public struct MC68040: Equatable, Sendable {
             if status & 0x2000 == 0 {
                 try next.enterShortException(vector: 8, savedPC: programCounter, memory: &memory)
             } else {
-                next.translationCache.flush()
+                next.translationCache.cache.flush()
             }
         case _ where opcode & 0xF138 == 0x0108:
             // MOVEP Dx,(d16,Ay) / (d16,Ay),Dx: alternate bytes, high byte first (M68000PRM 4-133).
@@ -1511,7 +1542,7 @@ public struct MC68040: Equatable, Sendable {
         instructionTranslation1 &= ~0x8000
         dataTranslation0 &= ~0x8000
         dataTranslation1 &= ~0x8000
-        translationCache.flush()
+        translationCache.cache.flush()
         interruptStackPointer = stackPointer
         programCounter = entry
     }
