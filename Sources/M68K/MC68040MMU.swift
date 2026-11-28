@@ -29,9 +29,27 @@ public final class MC68040TranslationCache: Equatable, @unchecked Sendable {
         }
     }
     @usableFromInline var entries: [UInt64: Entry] = [:]
+    @usableFromInline struct Slot {
+        @usableFromInline var key: UInt64 = .max
+        @usableFromInline var entry = Entry(physicalPage: 0, writable: false, modified: false)
+        @inlinable init() {}
+    }
+    @usableFromInline let slots: UnsafeMutablePointer<Slot>
 
-    @inlinable public init() {}
-    @inlinable public func flush() { if !entries.isEmpty { entries.removeAll(keepingCapacity: true) } }
+    @inlinable public init() {
+        slots = .allocate(capacity: 256)
+        slots.initialize(repeating: Slot(), count: 256)
+    }
+    deinit {
+        slots.deinitialize(count: 256)
+        slots.deallocate()
+    }
+    @inlinable public func flush() {
+        if !entries.isEmpty {
+            entries.removeAll(keepingCapacity: true)
+            for index in 0..<256 { slots[index].key = .max }
+        }
+    }
     public static func == (lhs: MC68040TranslationCache, rhs: MC68040TranslationCache) -> Bool { true }
 }
 
@@ -86,11 +104,22 @@ public struct MC68040TranslatingBus<Base: M68KBus>: M68KBus {
         let pageShift: UInt32 = largePages ? 13 : 12
         let key = UInt64(supervisor ? 1 : 0) << 32 | UInt64(address >> pageShift)
         let offset = address & ((1 << pageShift) - 1)
+        // Front cache avoids hashing on repeated instruction/data page accesses. Keep
+        // the backing cache so collisions do not change guest-visible flush semantics.
+        let slot = cache.slots.advanced(by: Int(key & 255))
+        if slot.pointee.key == key {
+            let entry = slot.pointee.entry
+            if !write || (entry.writable && entry.modified) { return entry.physicalPage | offset }
+        }
         if let entry = cache.entries[key], !write || (entry.writable && entry.modified) {
+            slot.pointee.key = key
+            slot.pointee.entry = entry
             return entry.physicalPage | offset
         }
         let entry = try walk(address, write: write)
         cache.entries[key] = entry
+        slot.pointee.key = key
+        slot.pointee.entry = entry
         return entry.physicalPage | offset
     }
 
