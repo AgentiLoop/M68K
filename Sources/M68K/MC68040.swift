@@ -19,6 +19,23 @@ public struct MC68040: Equatable, Sendable {
     @usableFromInline var instructionTranslation1: UInt32 = 0
     @usableFromInline var dataTranslation0: UInt32 = 0
     @usableFromInline var dataTranslation1: UInt32 = 0
+    /// Set by STOP; cleared when an interrupt is accepted.
+    @usableFromInline var stopped = false
+    @inlinable public var isStopped: Bool { stopped }
+
+    /// Presents an autovectored interrupt (vector 24 + level) with a format 0 frame on the
+    /// interrupt stack (MC68040UM 8.1.3). Accepted when level is 7 or above the SR mask.
+    /// The master-stack throwaway frame is not modelled (M is cleared on entry).
+    @discardableResult
+    @inlinable public mutating func interrupt<Bus: M68KBus>(level: Int, memory: inout Bus) throws -> Bool {
+        guard (1...7).contains(level), level == 7 || level > Int((status >> 8) & 7) else { return false }
+        var next = self
+        next.stopped = false
+        try next.enterShortException(vector: UInt16(24 + level), savedPC: programCounter, memory: &memory)
+        next.status = (next.status & 0xE8FF) | UInt16(level) << 8
+        self = next
+        return true
+    }
 
     /// TTR state (MC68040UM 3.1.3). Reserved bits read as zero.
     /// With TC disabled, addresses remain physical; cache/UPA signals are not modelled.
@@ -143,6 +160,7 @@ public struct MC68040: Equatable, Sendable {
             .contains(where: { $0 & 0x8004 == 0x8004 }) else {
             throw ExecutionError.transparentTranslationProtectionNotImplemented
         }
+        guard !stopped else { return }
         guard status & 0xC000 == 0 else { throw ExecutionError.traceNotImplemented }
         let opcode = try memory.readAlignedWord(at: programCounter)
         let base = programCounter &+ 2
@@ -150,6 +168,132 @@ public struct MC68040: Equatable, Sendable {
         next.programCounter = base
         switch opcode {
         case 0x4E71: break // NOP
+        case 0x4AFC: // ILLEGAL
+            try next.enterShortException(vector: 4, savedPC: programCounter, memory: &memory)
+        case 0xA000...0xAFFF: // Line 1010 emulator: Macintosh toolbox traps (vector 10).
+            try next.enterShortException(vector: 10, savedPC: programCounter, memory: &memory)
+        case 0x4E72: // STOP #imm (privileged)
+            if status & 0x2000 == 0 {
+                try next.enterShortException(vector: 8, savedPC: programCounter, memory: &memory)
+                break
+            }
+            let value = try memory.readAlignedWord(at: base)
+            next.programCounter = base &+ 2
+            next.statusRegister = value
+            next.stopped = true
+        case 0x4E74: // RTD #d16
+            let displacement = Self.signExtend(try memory.readAlignedWord(at: base))
+            next.programCounter = try Self.readOperandLong(at: self[address: 7], memory: &memory)
+            next[address: 7] = self[address: 7] &+ 4 &+ displacement
+        case 0x4E76: // TRAPV
+            if status & 2 != 0 {
+                try next.enterFormat2Exception(vector: 7, savedPC: base, instructionAddress: programCounter, memory: &memory)
+            }
+        case 0x4E77: // RTR
+            let stack = self[address: 7]
+            let condition = try Self.readOperandWord(at: stack, memory: &memory)
+            next.programCounter = try Self.readOperandLong(at: stack &+ 2, memory: &memory)
+            next[address: 7] = stack &+ 6
+            next.status = (status & 0xFF00) | (condition & 0x1F)
+        case _ where [UInt16(0x40C0), 0x42C0, 0x44C0, 0x4AC0, 0x4800].contains(opcode & 0xFFC0)
+            && opcode & 0x0038 != 0x0008:
+            // MOVE from SR (privileged), MOVE from/to CCR, TAS and NBCD (M68000PRM).
+            let mode = Int((opcode >> 3) & 7), register = Int(opcode & 7)
+            let kind = opcode & 0xFFC0
+            guard mode != 7 || register <= (kind == 0x44C0 ? 4 : 1) else {
+                throw CPUError.unsupportedInstruction(opcode: opcode, address: programCounter)
+            }
+            if kind == 0x40C0 && status & 0x2000 == 0 {
+                try next.enterShortException(vector: 8, savedPC: programCounter, memory: &memory)
+                break
+            }
+            var cursor = base
+            let size = kind == 0x4AC0 || kind == 0x4800 ? 1 : 2
+            let ea = try next.operand(mode: mode, register: register, size: size, cursor: &cursor, opcode: opcode, memory: &memory)
+            switch kind {
+            case 0x40C0: try next.write(UInt32(status), to: ea, size: 2, memory: &memory)
+            case 0x42C0: try next.write(UInt32(status & 0x1F), to: ea, size: 2, memory: &memory)
+            case 0x44C0:
+                let value = try next.read(ea, size: 2, memory: &memory)
+                next.status = (next.status & 0xFF00) | UInt16(value & 0x1F)
+            case 0x4AC0:
+                let value = try next.read(ea, size: 1, memory: &memory)
+                next.setLogicFlags(value, mask: 0xFF)
+                try next.write(value | 0x80, to: ea, size: 1, memory: &memory)
+            default:
+                let value = try next.read(ea, size: 1, memory: &memory)
+                let result = next.decimal(0, value, subtract: true)
+                try next.write(result, to: ea, size: 1, memory: &memory)
+            }
+            next.programCounter = cursor
+        case _ where (opcode & 0xF1C0 == 0x4180 || opcode & 0xF1C0 == 0x4100) && opcode & 0x0038 != 0x0008:
+            // CHK.W / CHK.L <ea>,Dn: format $2 frame, vector 6 (M68000PRM 4-69).
+            let mode = Int((opcode >> 3) & 7), register = Int(opcode & 7)
+            guard mode != 7 || register <= 4 else { throw CPUError.unsupportedInstruction(opcode: opcode, address: programCounter) }
+            let long = opcode & 0x0080 == 0
+            var cursor = base
+            let ea = try next.operand(mode: mode, register: register, size: long ? 4 : 2, cursor: &cursor, opcode: opcode, memory: &memory)
+            let raw = try next.read(ea, size: long ? 4 : 2, memory: &memory)
+            let dn = next[data: Int((opcode >> 9) & 7)]
+            let bound = long ? Int64(Int32(bitPattern: raw)) : Int64(Int16(bitPattern: UInt16(raw)))
+            let value = long ? Int64(Int32(bitPattern: dn)) : Int64(Int16(bitPattern: UInt16(truncatingIfNeeded: dn)))
+            next.programCounter = cursor
+            if value < 0 || value > bound {
+                next.status = (next.status & ~8) | (value < 0 ? 8 : 0)
+                try next.enterFormat2Exception(vector: 6, savedPC: cursor, instructionAddress: programCounter, memory: &memory)
+            }
+        case _ where opcode & 0xF1F8 == 0xC140 || opcode & 0xF1F8 == 0xC148 || opcode & 0xF1F8 == 0xC188:
+            // EXG Dx,Dy / Ax,Ay / Dx,Ay.
+            let x = Int((opcode >> 9) & 7), y = Int(opcode & 7)
+            switch opcode & 0x01F8 {
+            case 0x0140: (next[data: x], next[data: y]) = (self[data: y], self[data: x])
+            case 0x0148: (next[address: x], next[address: y]) = (self[address: y], self[address: x])
+            default: (next[data: x], next[address: y]) = (self[address: y], self[data: x])
+            }
+        case _ where (opcode & 0xF130 == 0xD100 || opcode & 0xF130 == 0x9100 || opcode & 0xF138 == 0xB108)
+            && opcode & 0x00C0 != 0x00C0:
+            // ADDX/SUBX Dy,Dx or -(Ay),-(Ax); CMPM (Ay)+,(Ax)+.
+            let size = 1 << Int((opcode >> 6) & 3)
+            let mask: UInt32 = size == 1 ? 0xFF : size == 2 ? 0xFFFF : .max
+            let x = Int((opcode >> 9) & 7), y = Int(opcode & 7)
+            var cursor = base
+            if opcode & 0xF000 == 0xB000 {
+                let source = try next.operand(mode: 3, register: y, size: size, cursor: &cursor, opcode: opcode, memory: &memory)
+                let s = try next.read(source, size: size, memory: &memory)
+                let destination = try next.operand(mode: 3, register: x, size: size, cursor: &cursor, opcode: opcode, memory: &memory)
+                let d = try next.read(destination, size: size, memory: &memory)
+                next.setArithmeticFlags(d, s, (d &- s) & mask, mask: mask, subtract: true, compare: true)
+                break
+            }
+            let memoryForm = opcode & 8 != 0
+            let source = try next.operand(mode: memoryForm ? 4 : 0, register: y, size: size, cursor: &cursor, opcode: opcode, memory: &memory)
+            let s = try next.read(source, size: size, memory: &memory)
+            let destination = try next.operand(mode: memoryForm ? 4 : 0, register: x, size: size, cursor: &cursor, opcode: opcode, memory: &memory)
+            let d = try next.read(destination, size: size, memory: &memory)
+            let extend: UInt32 = status & 0x10 != 0 ? 1 : 0
+            let subtract = opcode & 0xF000 == 0x9000
+            let result = (subtract ? d &- s &- extend : d &+ s &+ extend) & mask
+            let sign = (mask >> 1) &+ 1
+            let carry = subtract ? UInt64(s) + UInt64(extend) > UInt64(d) : UInt64(d) + UInt64(s) + UInt64(extend) > UInt64(mask)
+            let overflow = (subtract ? d ^ s : ~(d ^ s)) & (d ^ result) & sign != 0
+            let zero = next.status & 4
+            next.status &= 0xFFE0
+            if result == 0 { next.status |= zero }
+            if result & sign != 0 { next.status |= 8 }
+            if overflow { next.status |= 2 }
+            if carry { next.status |= 0x11 }
+            try next.write(result, to: destination, size: size, memory: &memory)
+        case _ where opcode & 0xF1F0 == 0xC100 || opcode & 0xF1F0 == 0x8100:
+            // ABCD / SBCD Dy,Dx or -(Ay),-(Ax).
+            let x = Int((opcode >> 9) & 7), y = Int(opcode & 7)
+            var cursor = base
+            let memoryForm = opcode & 8 != 0
+            let source = try next.operand(mode: memoryForm ? 4 : 0, register: y, size: 1, cursor: &cursor, opcode: opcode, memory: &memory)
+            let s = try next.read(source, size: 1, memory: &memory)
+            let destination = try next.operand(mode: memoryForm ? 4 : 0, register: x, size: 1, cursor: &cursor, opcode: opcode, memory: &memory)
+            let d = try next.read(destination, size: 1, memory: &memory)
+            let result = next.decimal(d, s, subtract: opcode & 0xF000 == 0x8000)
+            try next.write(result, to: destination, size: 1, memory: &memory)
         case _ where opcode & 0xFFC0 == 0x4EC0 || opcode & 0xFFC0 == 0x4E80 || (opcode & 0xF1C0 == 0x41C0 && opcode & 0x0038 != 0):
             // Non-indexed control modes (M68000PRM 2.2 and JMP/JSR/LEA).
             // Resolve before changing A7, including JSR (A7) and LEA (A7),A7.
@@ -1075,6 +1219,41 @@ public struct MC68040: Equatable, Sendable {
         default: break
         }
         return nil
+    }
+
+    /// BCD add/subtract with X (ABCD, SBCD, NBCD): C and X = decimal carry/borrow, Z cleared
+    /// if nonzero, else unchanged. N and V follow the MC68000 core's model.
+    @inlinable mutating func decimal(_ destination: UInt32, _ source: UInt32, subtract: Bool) -> UInt32 {
+        let x: Int = status & 0x10 != 0 ? 1 : 0
+        let d = Int(destination & 0xFF), s = Int(source & 0xFF)
+        var result: Int
+        let binary: Int
+        let carry: Bool, overflow: Bool
+        if subtract {
+            let low = (d & 0x0F) - (s & 0x0F) - x
+            binary = (d & 0xF0) - (s & 0xF0) + low
+            result = binary
+            var correction = 0
+            if low & 0xF0 != 0 { result -= 6; correction = 6 }
+            if (d - s - x) & 0x100 != 0 { result -= 0x60 }
+            carry = (d - s - correction - x) & 0x300 != 0
+            overflow = binary & 0x80 != 0 && result & 0x80 == 0
+        } else {
+            let low = (d & 0x0F) + (s & 0x0F) + x
+            binary = (d & 0xF0) + (s & 0xF0) + low
+            result = binary
+            if low > 9 { result += 6 }
+            carry = result & 0x3F0 > 0x90
+            if carry { result += 0x60 }
+            overflow = binary & 0x80 == 0 && result & 0x80 != 0
+        }
+        result &= 0xFF
+        status &= ~0x1B
+        if carry { status |= 0x11 }
+        if result & 0x80 != 0 { status |= 0x08 }
+        if overflow { status |= 0x02 }
+        if result != 0 { status &= ~0x04 }
+        return UInt32(result)
     }
 
     /// XNZVC for add/subtract; `compare` leaves X unchanged.
