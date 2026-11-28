@@ -115,3 +115,13 @@ private func long(_ bus: TestBus, _ address: Int) -> UInt32 {
     }
     #expect(cpu.programCounter == 0x3000 && cpu.statusRegister & 0x2000 != 0)
 }
+
+@Test func mc68040IndexedControlModes() throws {
+    // JMP (2,A0,D1.W) and JSR (0,PC,D0.L*2) / LEA (4,A2,A3.W),A4.
+    var (cpu, bus) = try runMisc([0x4EF0, 0x1002]) { cpu, _ in cpu[address: 0] = 0x2000; cpu[data: 1] = 0xFFFF_0010 }
+    #expect(cpu.programCounter == 0x2012)
+    (cpu, bus) = try runMisc([0x4EBB, 0x0A00]) { cpu, _ in cpu[data: 0] = 0x100; cpu[address: 7] = 0x4000 }
+    #expect(cpu.programCounter == 0x1202 && cpu[address: 7] == 0x3FFC && long(bus, 0x3FFC) == 0x1004)
+    (cpu, _) = try runMisc([0x49F2, 0xB004]) { cpu, _ in cpu[address: 2] = 0x5000; cpu[address: 3] = 0xFFFF_FFFC }
+    #expect(cpu[address: 4] == 0x5000 && cpu.programCounter == 0x1004)
+}

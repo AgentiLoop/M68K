@@ -241,7 +241,7 @@ import M68K
 @Test func mc68040ControlRejectsUnsupportedModesWithoutOperands() throws {
     for operation: UInt16 in [0x4EC0, 0x4E80, 0x41C0, 0x4FC0] {
         for ea: UInt16 in 0..<64 {
-            if (0x10...0x17).contains(ea) || (0x28...0x2F).contains(ea) || (0x38...0x3A).contains(ea) { continue }
+            if (0x10...0x17).contains(ea) || (0x28...0x2F).contains(ea) || (0x30...0x3B).contains(ea) { continue }
             var bus = Execution040Bus()
             bus.put([operation | ea], at: 0x100)
             var cpu = MC68040()
