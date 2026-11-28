@@ -65,3 +65,11 @@ private func runX(_ words: [UInt16], _ setup: (inout MC68040, inout TestBus) -> 
     #expect(bus.ram[0x3FFE] == 0 && bus.ram[0x3FFF] == 0x64)
     #expect(try !cpu.interrupt(level: 1, memory: &bus))
 }
+
+@Test func mc68040PflushIsPrivilegedNoOp() throws {
+    var (cpu, _) = try runX([0xF518]) { cpu, _ in cpu.statusRegister = 0x2704 }
+    #expect(cpu.programCounter == 0x1002 && cpu.statusRegister == 0x2704)
+    var bus: TestBus
+    (cpu, bus) = try runX([0xF508]) { cpu, bus in cpu.statusRegister = 0; bus.ram.replaceSubrange(0x20..<0x24, with: [0, 0, 0x30, 0]) }
+    #expect(cpu.programCounter == 0x3000 && bus.ram[0x3FFF] == 0x20)
+}

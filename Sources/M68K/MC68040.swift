@@ -168,6 +168,12 @@ public struct MC68040: Equatable, Sendable {
         next.programCounter = base
         switch opcode {
         case 0x4E71: break // NOP
+        case 0xF500...0xF51F:
+            // PFLUSHN/PFLUSH/PFLUSHAN/PFLUSHA (MC68040UM 3.4.1): privileged; this core has no
+            // address translation cache, so there is nothing to invalidate.
+            if status & 0x2000 == 0 {
+                try next.enterShortException(vector: 8, savedPC: programCounter, memory: &memory)
+            }
         case 0x4AFC: // ILLEGAL
             try next.enterShortException(vector: 4, savedPC: programCounter, memory: &memory)
         case 0xA000...0xAFFF: // Line 1010 emulator: Macintosh toolbox traps (vector 10).
