@@ -244,6 +244,29 @@ public struct MC68040: Equatable, Sendable {
         case 0x4E75: // RTS; data operands need not be aligned.
             next.programCounter = try Self.readOperandLong(at: self[address: 7], memory: &memory)
             next[address: 7] = self[address: 7] &+ 4
+        case _ where [UInt16(0x1000), 0x2000, 0x3000].contains(opcode & 0xF000)
+            && opcode & 0x01FF == 0x003C || [UInt16(0x2000), 0x3000].contains(opcode & 0xF000)
+            && opcode & 0x01FF == 0x007C:
+            // Immediate MOVE to Dn / MOVEA to An (M68000PRM 4-116–4-120).
+            let size = opcode >> 12
+            let register = Int((opcode >> 9) & 7)
+            var value = UInt32(try memory.readAlignedWord(at: base))
+            next.programCounter = base &+ 2
+            if size == 2 {
+                value = value << 16 | UInt32(try memory.readAlignedWord(at: base &+ 2))
+                next.programCounter = base &+ 4
+            }
+            if opcode & 0x0040 != 0 {
+                next[address: register] = size == 3 ? UInt32(bitPattern: Int32(Int16(bitPattern: UInt16(value)))) : value
+            } else {
+                let mask: UInt32 = size == 1 ? 0xFF : size == 3 ? 0xFFFF : .max
+                let sign: UInt32 = size == 1 ? 0x80 : size == 3 ? 0x8000 : 0x8000_0000
+                value &= mask
+                next[data: register] = (self[data: register] & ~mask) | value
+                next.status &= 0xFFF0
+                if value == 0 { next.status |= 4 }
+                if value & sign != 0 { next.status |= 8 }
+            }
         case _ where opcode & 0xF100 == 0x7000:
             let value = UInt32(bitPattern: Int32(Int8(bitPattern: UInt8(truncatingIfNeeded: opcode))))
             next[data: Int((opcode >> 9) & 7)] = value
