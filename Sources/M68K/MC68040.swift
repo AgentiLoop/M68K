@@ -14,6 +14,13 @@ public struct MC68040: Equatable, Sendable {
     public var masterStackPointer: UInt32 = 0
     public var vectorBaseRegister: UInt32 = 0
     @usableFromInline var cacheControl: UInt32 = 0
+    @usableFromInline var translationControl: UInt32 = 0
+
+    /// TC enable/page-size state (MC68040UM 3.1.2), not address translation.
+    @inlinable public var translationControlRegister: UInt32 {
+        get { translationControl }
+        set { translationControl = newValue & 0xC000 }
+    }
 
     /// CACR enable bits only (MC68040UM 4.2); cache storage/timing is not modelled.
     @inlinable public var cacheControlRegister: UInt32 {
@@ -53,6 +60,7 @@ public struct MC68040: Equatable, Sendable {
     }
 
     public enum ExecutionError: Error, Equatable {
+        case addressTranslationNotImplemented
         case traceNotImplemented
         case stackFrameNotImplemented(format: UInt16)
     }
@@ -89,6 +97,7 @@ public struct MC68040: Equatable, Sendable {
     /// branch/return target faults on the next step (no prefetch is modelled).
     /// CPU state commits only on success; bus reads and partial writes cannot be undone.
     @inlinable public mutating func step<Bus: M68KBus>(memory: inout Bus) throws {
+        guard translationControl & 0x8000 == 0 else { throw ExecutionError.addressTranslationNotImplemented }
         guard status & 0xC000 == 0 else { throw ExecutionError.traceNotImplemented }
         let opcode = try memory.readAlignedWord(at: programCounter)
         let base = programCounter &+ 2
@@ -189,7 +198,7 @@ public struct MC68040: Equatable, Sendable {
                 else { next[address: register] = userStackPointer }
             }
         case 0x4E7A, 0x4E7B:
-            // MOVEC subset: CACR and the existing stack/vector registers.
+            // MOVEC subset: CACR, TC and the existing stack/vector registers.
             if status & 0x2000 == 0 {
                 try next.enterShortException(vector: 8, savedPC: programCounter, memory: &memory)
                 break
@@ -201,6 +210,7 @@ public struct MC68040: Equatable, Sendable {
             let value: UInt32
             switch control {
             case 0x002: value = cacheControlRegister
+            case 0x003: value = translationControlRegister
             case 0x800: value = userStackPointer
             case 0x801: value = vectorBaseRegister
             case 0x803: value = masterStackPointer
@@ -215,6 +225,7 @@ public struct MC68040: Equatable, Sendable {
                 let source = addressRegister ? self[address: register] : self[data: register]
                 switch control {
                 case 0x002: next.cacheControlRegister = source
+                case 0x003: next.translationControlRegister = source
                 case 0x800: next.userStackPointer = source
                 case 0x801: next.vectorBaseRegister = source
                 case 0x803: next.masterStackPointer = source
@@ -354,10 +365,10 @@ public struct MC68040: Equatable, Sendable {
         }
     }
 
-    /// Integer-register and CACR portion of external reset, not the RESET instruction.
-    /// Reads physical vectors at 0 and 4, clears VBR/CACR/trace/master, enters supervisor
-    /// interrupt mode at mask 7. Unspecified register contents are retained here.
-    /// No prefetch, timing, MMU/cache storage/FPU reset or double-bus-fault halt is modelled.
+    /// Integer-register, CACR and TC portion of external reset, not the RESET instruction.
+    /// Reads physical vectors at 0 and 4, clears VBR/CACR/trace/master and TC enable,
+    /// preserves TC page size, and enters supervisor interrupt mode at mask 7.
+    /// No prefetch, timing, ATC/cache storage/FPU reset or double-bus-fault halt is modelled.
     /// A bus error is a host diagnostic and leaves this value unchanged; the machine
     /// remains responsible for resetting its own devices.
     @inlinable public mutating func reset<Bus: M68KBus>(memory: inout Bus) throws {
@@ -366,6 +377,7 @@ public struct MC68040: Equatable, Sendable {
         status = (status & 0x001F) | 0x2700
         vectorBaseRegister = 0
         cacheControl = 0
+        translationControl &= 0x4000 // Reset clears E but preserves P (MC68040UM 3.1.2).
         interruptStackPointer = stackPointer
         programCounter = entry
     }
