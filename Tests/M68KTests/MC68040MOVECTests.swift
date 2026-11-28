@@ -59,7 +59,7 @@ import M68K
 
 @Test func mc68040MOVECUnsupportedSelectorsAndFetchFailures() throws {
     for opcode: UInt16 in [0x4E7A, 0x4E7B] {
-        for selector: UInt16 in 0..<4096 where ![2, 3, 0x800, 0x801, 0x803, 0x804].contains(selector) {
+        for selector: UInt16 in 0..<4096 where ![2, 3, 4, 5, 6, 7, 0x800, 0x801, 0x803, 0x804].contains(selector) {
             var cpu = MC68040()
             let before = cpu
             var bus = MOVEC040Bus(words: [0: opcode, 2: 0xF000 | selector])
@@ -235,6 +235,165 @@ import M68K
         #expect(bus.resets == 1)
     }
 }
+
+private var ttr040Controls: [(UInt16, WritableKeyPath<MC68040, UInt32>)] { [
+    (4, \.instructionTransparentTranslationRegister0),
+    (5, \.instructionTransparentTranslationRegister1),
+    (6, \.dataTransparentTranslationRegister0),
+    (7, \.dataTransparentTranslationRegister1)
+] }
+
+@Test func mc68040TTRTransfersIsolationAndFaults() throws {
+    for (selector, key) in ttr040Controls {
+        for general in 0..<16 {
+            for master: UInt16 in [0, 0x1000] {
+                for flags: UInt16 in 0..<32 {
+                    for value: UInt32 in [0, 4, 0x8000, 0x8004, 0x807F_C040, 0x500F_C040, .max] {
+                        var cpu = MC68040()
+                        cpu.programCounter = 0xFFFF_FFFE
+                        cpu.statusRegister = 0x2700 | master | flags
+                        for (other, otherKey) in ttr040Controls {
+                            cpu[keyPath: otherKey] = UInt32(other) << 24 | 0xC040
+                        }
+                        if general < 8 { cpu[data: general] = value }
+                        else { cpu[address: general - 8] = value }
+                        var expected = cpu
+                        expected[keyPath: key] = value
+                        expected.programCounter = 2
+                        var bus = MOVEC040Bus(words: [0xFFFF_FFFE: 0x4E7B, 0: UInt16(general << 12) | selector])
+                        let words = bus.words
+                        try cpu.step(memory: &bus)
+                        #expect(cpu == expected)
+                        #expect(cpu[keyPath: key] == value & 0xFFFF_E364)
+                        #expect(bus.words == words)
+                        #expect(bus.accesses == [0xFFFF_FFFE, 0])
+                        // Protected configurations are deliberately outside this execution subset.
+                        // Disable E through host access solely to exercise MOVEC readback.
+                        if value & 0x8004 == 0x8004 { cpu[keyPath: key] &= ~0x8000 }
+                        expected = cpu
+                        let result = cpu[keyPath: key]
+                        if general < 8 { expected[data: general] = result }
+                        else { expected[address: general - 8] = result }
+                        expected.programCounter = 6
+                        bus = MOVEC040Bus(words: [2: 0x4E7A, 4: UInt16(general << 12) | selector])
+                        try cpu.step(memory: &bus)
+                        #expect(cpu == expected)
+                        #expect(bus.accesses == [2, 4])
+                    }
+                }
+            }
+        }
+        for opcode: UInt16 in [0x4E7A, 0x4E7B] {
+            for fail in 1...2 {
+                var cpu = MC68040()
+                cpu[keyPath: key] = 0x807F_C040
+                cpu[data: 0] = .max
+                let before = cpu
+                var bus = MOVEC040Bus(words: [0: opcode, 2: selector], fail: fail)
+                #expect(throws: MOVEC040Bus.Fault.access) { try cpu.step(memory: &bus) }
+                #expect(cpu == before)
+                #expect(bus.accesses.count == fail)
+            }
+        }
+    }
+}
+
+@Test func mc68040TTRMasksAndProtectionBoundary() throws {
+    for (_, key) in ttr040Controls {
+        for bit in 0..<32 {
+            var cpu = MC68040()
+            let value = UInt32(1) << bit
+            cpu[keyPath: key] = value
+            let reserved = [0, 1, 3, 4, 7, 10, 11, 12].contains(bit)
+            #expect(cpu[keyPath: key] == (reserved ? 0 : value))
+        }
+        for low: UInt32 in 0...0xFFFF {
+            var cpu = MC68040()
+            cpu[keyPath: key] = 0xA55A_0000 | low
+            #expect(cpu[keyPath: key] == 0xA55A_0000 | (low & 0xE364))
+        }
+        for mode: UInt16 in [0, 0x1000, 0x2000, 0x3000] {
+            for value: UInt32 in [0, 4, 0x8000, 0x8004, 0x807F_C040, .max] {
+                var cpu = MC68040()
+                cpu.statusRegister = mode
+                cpu[keyPath: key] = value
+                let before = cpu
+                var bus = MOVEC040Bus(words: [0: 0x4E71])
+                if value & 0x8004 == 0x8004 {
+                    #expect(throws: MC68040.ExecutionError.transparentTranslationProtectionNotImplemented) { try cpu.step(memory: &bus) }
+                    #expect(cpu == before)
+                    #expect(bus.accesses.isEmpty)
+                } else {
+                    try cpu.step(memory: &bus)
+                    var expected = before
+                    expected.programCounter = 2
+                    #expect(cpu == expected)
+                    #expect(bus.accesses == [0])
+                }
+            }
+        }
+        var cpu = MC68040()
+        cpu[keyPath: key] = 0x00FF_C040
+        cpu.translationControlRegister = 0x8000
+        let before = cpu
+        var bus = MOVEC040Bus()
+        #expect(throws: MC68040.ExecutionError.addressTranslationNotImplemented) { try cpu.step(memory: &bus) }
+        #expect(cpu == before)
+        #expect(bus.accesses.isEmpty) // TTRs do not bypass the unimplemented paged-MMU guard.
+    }
+}
+
+@Test func mc68040TTRResetAndPrivilege() throws {
+    var initial = MC68040()
+    initial.statusRegister = 0x371F
+    initial.translationControlRegister = 0xC000
+    for (selector, key) in ttr040Controls { initial[keyPath: key] = UInt32(selector) << 24 | 0xFFFF }
+    for fail in 1...2 {
+        var cpu = initial
+        var bus = MOVEC040Bus(words: [0: 0, 2: 0x800, 4: 0, 6: 0x100], fail: fail)
+        #expect(throws: MOVEC040Bus.Fault.access) { try cpu.reset(memory: &bus) }
+        #expect(cpu == initial)
+    }
+    var cpu = initial
+    var bus = MOVEC040Bus(words: [0: 0, 2: 0x800, 4: 0, 6: 0x100])
+    try cpu.reset(memory: &bus)
+    var expected = initial
+    expected.statusRegister = 0x271F
+    expected.translationControlRegister = 0x4000
+    expected.interruptStackPointer = 0x800
+    expected.programCounter = 0x100
+    for (_, key) in ttr040Controls { expected[keyPath: key] &= ~0x8000 }
+    #expect(cpu == expected)
+    for (_, key) in ttr040Controls { cpu[keyPath: key] = 0x807F_C040 }
+    expected = cpu
+    expected.programCounter = 0x102
+    bus = MOVEC040Bus(words: [0x100: 0x4E70])
+    try cpu.step(memory: &bus)
+    #expect(cpu == expected)
+    #expect(bus.resets == 1) // RESET instruction must not disable the TTRs.
+    for opcode: UInt16 in [0x4E7A, 0x4E7B] {
+        cpu.statusRegister = 0x1F
+        cpu.programCounter = 0x100
+        cpu.interruptStackPointer = 0x800
+        initial = cpu
+        expected = cpu
+        expected.statusRegister = 0x201F
+        expected.interruptStackPointer = 0x7F8
+        expected.programCounter = 0x200
+        let words: [UInt32: UInt16] = [0x100: opcode, 0x20: 0, 0x22: 0x200]
+        bus = MOVEC040Bus(words: words) // No extension fetch on privilege violation.
+        try cpu.step(memory: &bus)
+        #expect(cpu == expected)
+        #expect(bus.accesses == [0x100, 0x7F8, 0x7FA, 0x7FC, 0x7FE, 0x20])
+        for fail in 1...6 {
+            cpu = initial
+            bus = MOVEC040Bus(words: words, fail: fail)
+            #expect(throws: MOVEC040Bus.Fault.access) { try cpu.step(memory: &bus) }
+            #expect(cpu == initial)
+        }
+    }
+}
+
 
 
 
