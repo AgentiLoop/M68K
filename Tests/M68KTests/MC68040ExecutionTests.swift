@@ -278,6 +278,114 @@ import M68K
     }
 }
 
+@Test func mc68040RegisterArithmeticExhaustiveBytes() throws {
+    for operation: UInt16 in [0x9000, 0xB000, 0xD000] {
+        for left: UInt32 in 0...255 {
+            for right: UInt32 in 0...255 {
+                for flags: UInt16 in [0, 0x1F] {
+                    var cpu = MC68040()
+                    cpu.statusRegister = 0x2700 | flags
+                    cpu[data: 0] = 0xABCD_1200 | left
+                    cpu[data: 1] = 0x7654_3200 | right
+                    try check040Arithmetic(cpu, opcode: operation | 1, bits: 8, source: 1, destination: 0)
+                }
+            }
+        }
+    }
+}
+
+@Test func mc68040RegisterArithmeticSizesRegistersAndAliases() throws {
+    for (size, bits) in [8, 16, 32].enumerated() {
+        let sign = UInt32(1) << (bits - 1)
+        let mask = UInt32.max >> (32 - bits)
+        let values: [UInt32] = [0, 1, sign - 1, sign, sign + 1, mask - 1, mask, 0xA5A5_5A5A]
+        for operation: UInt16 in [0x9000, 0xB000, 0xD000] {
+            for source in 0..<8 {
+                for destination in 0..<8 {
+                    for left in values {
+                        for right in values {
+                            for flags: UInt16 in 0..<32 {
+                                var cpu = MC68040()
+                                cpu.programCounter = 0xFFFF_FFFE
+                                cpu.statusRegister = 0x3700 | flags
+                                cpu.userStackPointer = 0x1111_1111
+                                cpu.interruptStackPointer = 0x2222_2222
+                                cpu.masterStackPointer = 0x3333_3333
+                                cpu.vectorBaseRegister = 0x8123_4567
+                                for index in 0..<8 { cpu[data: index] = UInt32(index) * 0x1234_567 }
+                                for index in 0..<7 { cpu[address: index] = UInt32(index) * 0x7654_321 }
+                                cpu[data: source] = right
+                                cpu[data: destination] = left
+                                let opcode = operation | UInt16(destination << 9) | UInt16(size << 6) | UInt16(source)
+                                try check040Arithmetic(cpu, opcode: opcode, bits: bits, source: source, destination: destination)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private func check040Arithmetic(_ initial: MC68040, opcode: UInt16, bits: Int, source: Int, destination: Int) throws {
+    // Independent signed-range oracle, rather than the implementation's bitwise overflow formula.
+    let modulus = Int64(1) << bits
+    let half = modulus / 2
+    let mask = UInt32(modulus - 1)
+    let left = Int64(initial[data: destination] & mask)
+    let right = Int64(initial[data: source] & mask)
+    let signedLeft = left >= half ? left - modulus : left
+    let signedRight = right >= half ? right - modulus : right
+    let add = opcode >> 12 == 0xD
+    let compare = opcode >> 12 == 0xB
+    let unsignedResult = add ? left + right : left - right
+    let signedResult = add ? signedLeft + signedRight : signedLeft - signedRight
+    let result = UInt32(truncatingIfNeeded: unsignedResult) & mask
+    let carry = unsignedResult < 0 || unsignedResult >= modulus
+    var expected = initial
+    expected.programCounter &+= 2
+    var flags: UInt16 = compare ? initial.statusRegister & 0x10 : carry ? 0x10 : 0
+    if carry { flags |= 1 }
+    if signedResult < -half || signedResult >= half { flags |= 2 }
+    if result == 0 { flags |= 4 }
+    if Int64(result) >= half { flags |= 8 }
+    expected.statusRegister = (initial.statusRegister & 0xFFE0) | flags
+    if !compare { expected[data: destination] = (initial[data: destination] & ~mask) | result }
+    var cpu = initial
+    var bus = Execution040Bus()
+    bus.put([opcode], at: cpu.programCounter)
+    let bytes = bus.bytes
+    try cpu.step(memory: &bus)
+    #expect(cpu == expected)
+    #expect(bus.bytes == bytes)
+    #expect(bus.accesses.count == 1)
+    #expect(bus.accesses.first?.address == initial.programCounter)
+}
+
+@Test func mc68040RegisterArithmeticDecodeBoundariesAndFetchFaults() throws {
+    for operation: UInt16 in [0x9000, 0xB000, 0xD000] {
+        for low: UInt16 in 0..<0x1000 {
+            let opcode = operation | low
+            let supported = (low >> 6) & 7 < 3 && (low >> 3) & 7 == 0
+            var cpu = MC68040()
+            cpu.statusRegister = 0x371F
+            cpu.programCounter = 0x4080_0100
+            let before = cpu
+            var bus = Execution040Bus()
+            bus.put([opcode], at: cpu.programCounter)
+            if supported {
+                bus.failOnAccess = 1
+                #expect(throws: Execution040Bus.Fault.access) { try cpu.step(memory: &bus) }
+            } else {
+                #expect(throws: CPUError.unsupportedInstruction(opcode: opcode, address: before.programCounter)) { try cpu.step(memory: &bus) }
+            }
+            #expect(cpu == before)
+            #expect(bus.accesses.count == 1)
+        }
+    }
+}
+
+
 
 
 private struct Execution040Bus: M68KBus {
