@@ -89,6 +89,39 @@ public struct MC68040: Equatable, Sendable {
         next.programCounter = base
         switch opcode {
         case 0x4E71: break // NOP
+        case _ where opcode & 0xFFC0 == 0x4EC0 || opcode & 0xFFC0 == 0x4E80 || opcode & 0xF1C0 == 0x41C0:
+            // Non-indexed control modes (M68000PRM 2.2 and JMP/JSR/LEA).
+            // Resolve before changing A7, including JSR (A7) and LEA (A7),A7.
+            let mode = (opcode >> 3) & 7
+            let register = Int(opcode & 7)
+            let target: UInt32
+            if mode == 2 {
+                target = self[address: register]
+            } else if mode == 5 || (mode == 7 && (register == 0 || register == 2)) {
+                let extensionWord = try memory.readAlignedWord(at: base)
+                let displacement = UInt32(bitPattern: Int32(Int16(bitPattern: extensionWord)))
+                let origin: UInt32 = mode == 5 ? self[address: register] : register == 2 ? base : 0
+                target = origin &+ displacement
+                next.programCounter = base &+ 2
+            } else if mode == 7 && register == 1 {
+                let high = try memory.readAlignedWord(at: base)
+                let low = try memory.readAlignedWord(at: base &+ 2)
+                target = UInt32(high) << 16 | UInt32(low)
+                next.programCounter = base &+ 4
+            } else {
+                // Indexed modes remain unsupported, not interpreted as 68000 indexes.
+                throw CPUError.unsupportedInstruction(opcode: opcode, address: programCounter)
+            }
+            if opcode & 0xF1C0 == 0x41C0 {
+                next[address: Int((opcode >> 9) & 7)] = target
+            } else {
+                if opcode & 0xFFC0 == 0x4E80 {
+                    let stack = self[address: 7] &- 4
+                    try Self.writeOperandLong(next.programCounter, at: stack, memory: &memory)
+                    next[address: 7] = stack
+                }
+                next.programCounter = target
+            }
         case 0x4E40...0x4E4F:
             try next.enterShortException(vector: 32 + (opcode & 15), savedPC: base, memory: &memory)
         case 0x4E60...0x4E6F, 0x4E70, 0x4E73:
