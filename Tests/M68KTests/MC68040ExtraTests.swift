@@ -80,3 +80,21 @@ private func runX(_ words: [UInt16], _ setup: (inout MC68040, inout TestBus) -> 
     (cpu, _) = try runX([0x0308, 0x0000]) { cpu, bus in cpu[address: 0] = 0x2000; cpu[data: 1] = 0xFFFF_FFFF; bus.ram[0x2000] = 0xAB; bus.ram[0x2002] = 0xCD }
     #expect(cpu[data: 1] == 0xFFFF_ABCD && cpu.programCounter == 0x1004)
 }
+
+@Test func mc68040Move16() throws {
+    // MOVE16 (A0)+,(A1)+ with unaligned pointers (low bits ignored).
+    var (cpu, bus) = try runX([0xF620, 0x9000]) { cpu, bus in
+        cpu[address: 0] = 0x2003; cpu[address: 1] = 0x300F
+        for i in 0..<16 { bus.ram[0x2000 + i] = UInt8(i + 1) }
+    }
+    #expect(Array(bus.ram[0x3000..<0x3010]) == (1...16).map { UInt8($0) })
+    #expect(cpu[address: 0] == 0x2013 && cpu[address: 1] == 0x301F && cpu.programCounter == 0x1004)
+    // MOVE16 (xxx).L,(A2) leaves A2 unchanged.
+    (cpu, bus) = try runX([0xF61A, 0x0000, 0x2000]) { cpu, bus in
+        cpu[address: 2] = 0x3000; bus.ram[0x200F] = 0x77
+    }
+    #expect(bus.ram[0x300F] == 0x77 && cpu[address: 2] == 0x3000 && cpu.programCounter == 0x1006)
+    // MOVE16 (A3)+,(xxx).L.
+    (cpu, bus) = try runX([0xF603, 0x0000, 0x4000]) { cpu, bus in cpu[address: 3] = 0x2000; bus.ram[0x2000] = 0x55 }
+    #expect(bus.ram[0x4000] == 0x55 && cpu[address: 3] == 0x2010)
+}

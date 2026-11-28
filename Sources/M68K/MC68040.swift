@@ -243,6 +243,33 @@ public struct MC68040: Equatable, Sendable {
                 for index in 0..<count { value = value << 8 | UInt32(try memory.readByte(at: address &+ UInt32(index * 2))) }
                 next[data: dx] = count == 4 ? value : (self[data: dx] & 0xFFFF_0000) | value
             }
+        case 0xF600...0xF627:
+            // MOVE16 (MC68040UM 9-?; M68000PRM 4-144): 16-byte aligned line copy.
+            // Low four address bits are ignored; postincrement adds 16.
+            let source: UInt32, destination: UInt32
+            if opcode & 0xFFF8 == 0xF620 {
+                let word = try memory.readAlignedWord(at: base)
+                guard word & 0x8FFF == 0x8000 else { throw CPUError.unsupportedInstruction(opcode: opcode, address: programCounter) }
+                let ax = Int(opcode & 7), ay = Int((word >> 12) & 7)
+                source = self[address: ax]
+                destination = self[address: ay]
+                next[address: ax] = source &+ 16
+                next[address: ay] = (ax == ay ? source : destination) &+ 16
+                next.programCounter = base &+ 2
+            } else if opcode < 0xF620 {
+                let ay = Int(opcode & 7)
+                let absolute = try Self.fetchLong(at: base, memory: &memory)
+                next.programCounter = base &+ 4
+                let mode = (opcode >> 3) & 3
+                let register = self[address: ay]
+                (source, destination) = mode & 1 == 0 ? (register, absolute) : (absolute, register)
+                if mode & 2 == 0 { next[address: ay] = register &+ 16 }
+            } else {
+                throw CPUError.unsupportedInstruction(opcode: opcode, address: programCounter)
+            }
+            var line = [UInt32](repeating: 0, count: 4)
+            for index in 0..<4 { line[index] = try memory.readLong(at: (source & ~15) &+ UInt32(index * 4)) }
+            for index in 0..<4 { try memory.writeLong(line[index], at: (destination & ~15) &+ UInt32(index * 4)) }
         case 0x4AFC: // ILLEGAL
             try next.enterShortException(vector: 4, savedPC: programCounter, memory: &memory)
         case 0xA000...0xAFFF: // Line 1010 emulator: Macintosh toolbox traps (vector 10).
