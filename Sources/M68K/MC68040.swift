@@ -190,6 +190,27 @@ public struct MC68040: Equatable, Sendable {
             next.status &= 0xFFF0
             if value == 0 { next.status |= 4 }
             if value & 0x8000_0000 != 0 { next.status |= 8 }
+        case _ where [UInt16(0x9000), 0xB000, 0xD000].contains(opcode & 0xF000)
+            && opcode & 0x0138 == 0 && opcode & 0x00C0 != 0x00C0:
+            // Register-source ADD/SUB/CMP, byte/word/long (M68000PRM).
+            let size = Int((opcode >> 6) & 3)
+            let mask: UInt32 = size == 0 ? 0xFF : size == 1 ? 0xFFFF : 0xFFFF_FFFF
+            let sign: UInt32 = size == 0 ? 0x80 : size == 1 ? 0x8000 : 0x8000_0000
+            let destination = Int((opcode >> 9) & 7)
+            let source = self[data: Int(opcode & 7)] & mask
+            let original = self[data: destination]
+            let operand = original & mask
+            let add = opcode & 0xF000 == 0xD000
+            let compare = opcode & 0xF000 == 0xB000
+            let result = (add ? operand &+ source : operand &- source) & mask
+            let carry = add ? UInt64(operand) + UInt64(source) > UInt64(mask) : source > operand
+            let overflow = (add ? ~(operand ^ source) : operand ^ source) & (operand ^ result) & sign != 0
+            next.status &= compare ? 0xFFF0 : 0xFFE0
+            if result == 0 { next.status |= 4 }
+            if result & sign != 0 { next.status |= 8 }
+            if overflow { next.status |= 2 }
+            if carry { next.status |= compare ? 1 : 0x11 }
+            if !compare { next[data: destination] = (original & ~mask) | result }
         case 0x6000...0x6FFF:
             let short = UInt8(truncatingIfNeeded: opcode)
             let displacement: UInt32
