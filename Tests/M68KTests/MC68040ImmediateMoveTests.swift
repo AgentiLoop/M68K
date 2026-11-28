@@ -82,10 +82,14 @@ import M68K
             }
         }
     }
-    // Every other MOVE-family encoding remains unsupported in this bounded subset.
+    // Invalid MOVE-family encodings (M68000PRM 4-116–4-120) are rejected before operand access.
     for opcode: UInt16 in 0x1000...0x3FFF {
-        let canonical = opcode & 0xF1FF
-        if [UInt16(0x103C), 0x303C, 0x203C, 0x307C, 0x207C].contains(canonical) { continue }
+        let byte = opcode >> 12 == 1
+        let sourceMode = (opcode >> 3) & 7, sourceRegister = opcode & 7
+        let destinationMode = (opcode >> 6) & 7, destinationRegister = (opcode >> 9) & 7
+        let invalid = (byte && (sourceMode == 1 || destinationMode == 1))
+            || (sourceMode == 7 && sourceRegister > 4) || (destinationMode == 7 && destinationRegister > 1)
+        if !invalid { continue }
         var cpu = MC68040()
         let before = cpu
         var bus = ImmediateMove040Bus(words: [0: opcode])
