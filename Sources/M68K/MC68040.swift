@@ -211,6 +211,25 @@ public struct MC68040: Equatable, Sendable {
             if overflow { next.status |= 2 }
             if carry { next.status |= compare ? 1 : 0x11 }
             if !compare { next[data: destination] = (original & ~mask) | result }
+        case _ where opcode & 0xFF38 == 0x0800 || opcode & 0xF138 == 0x0100:
+            // Register-destination BTST/BCHG/BCLR/BSET (M68000PRM).
+            let bitNumber: UInt32
+            if opcode & 0x0100 == 0 {
+                bitNumber = UInt32(try memory.readAlignedWord(at: base))
+                next.programCounter = base &+ 2
+            } else {
+                bitNumber = self[data: Int((opcode >> 9) & 7)]
+            }
+            let register = Int(opcode & 7)
+            let mask = UInt32(1) << (bitNumber & 31)
+            let original = self[data: register]
+            next.status = (status & ~4) | (original & mask == 0 ? 4 : 0)
+            switch (opcode >> 6) & 3 {
+            case 1: next[data: register] = original ^ mask
+            case 2: next[data: register] = original & ~mask
+            case 3: next[data: register] = original | mask
+            default: break
+            }
         case 0x6000...0x6FFF:
             let short = UInt8(truncatingIfNeeded: opcode)
             let displacement: UInt32
