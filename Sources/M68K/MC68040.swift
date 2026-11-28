@@ -308,6 +308,49 @@ public struct MC68040: Equatable, Sendable {
                 if value & (UInt32(1) << UInt32(size * 8 - 1)) != 0 { next.status |= 8 }
             }
             next.programCounter = cursor
+        case _ where opcode & 0xF0F8 == 0x50C8:
+            // DBcc Dn,<label>: low word counts down to -1 (M68000PRM).
+            let displacement = Self.signExtend(try memory.readAlignedWord(at: base))
+            next.programCounter = base &+ 2
+            if !conditionHolds(Int((opcode >> 8) & 15)) {
+                let register = Int(opcode & 7)
+                let count = UInt16(truncatingIfNeeded: self[data: register]) &- 1
+                next[data: register] = (self[data: register] & 0xFFFF_0000) | UInt32(count)
+                if count != 0xFFFF { next.programCounter = base &+ displacement }
+            }
+        case _ where opcode & 0xF000 == 0x5000:
+            // ADDQ/SUBQ and Scc (M68000PRM); TRAPcc remains unsupported.
+            let mode = Int((opcode >> 3) & 7), register = Int(opcode & 7)
+            let scc = opcode & 0x00C0 == 0x00C0
+            let size = scc ? 1 : 1 << Int((opcode >> 6) & 3)
+            guard mode != 7 || register <= 1, !(mode == 1 && (scc || size == 1)) else {
+                throw CPUError.unsupportedInstruction(opcode: opcode, address: programCounter)
+            }
+            var cursor = base
+            let ea = try next.operand(mode: mode, register: register, size: size, cursor: &cursor, opcode: opcode, memory: &memory)
+            if scc {
+                try next.write(conditionHolds(Int((opcode >> 8) & 15)) ? 0xFF : 0, to: ea, size: 1, memory: &memory)
+            } else {
+                let quick = UInt32((opcode >> 9) & 7 == 0 ? 8 : (opcode >> 9) & 7)
+                let subtract = opcode & 0x0100 != 0
+                if mode == 1 {
+                    next[address: register] = subtract ? next[address: register] &- quick : next[address: register] &+ quick
+                } else {
+                    let mask: UInt32 = size == 1 ? 0xFF : size == 2 ? 0xFFFF : .max
+                    let sign: UInt32 = size == 1 ? 0x80 : size == 2 ? 0x8000 : 0x8000_0000
+                    let operand = try next.read(ea, size: size, memory: &memory)
+                    let result = (subtract ? operand &- quick : operand &+ quick) & mask
+                    let carry = subtract ? quick > operand : UInt64(operand) + UInt64(quick) > UInt64(mask)
+                    let overflow = (subtract ? operand ^ quick : ~(operand ^ quick)) & (operand ^ result) & sign != 0
+                    next.status &= 0xFFE0
+                    if result == 0 { next.status |= 4 }
+                    if result & sign != 0 { next.status |= 8 }
+                    if overflow { next.status |= 2 }
+                    if carry { next.status |= 0x11 }
+                    try next.write(result, to: ea, size: size, memory: &memory)
+                }
+            }
+            next.programCounter = cursor
         case _ where opcode & 0xF100 == 0x7000:
             let value = UInt32(bitPattern: Int32(Int8(bitPattern: UInt8(truncatingIfNeeded: opcode))))
             next[data: Int((opcode >> 9) & 7)] = value
@@ -429,6 +472,8 @@ public struct MC68040: Equatable, Sendable {
         let n = status & 8 != 0, z = status & 4 != 0
         let v = status & 2 != 0, c = status & 1 != 0
         switch condition {
+        case 0: return true
+        case 1: return false
         case 2: return !c && !z
         case 3: return c || z
         case 4: return !c
