@@ -363,17 +363,23 @@ private func check040Arithmetic(_ initial: MC68040, opcode: UInt16, bits: Int, s
 }
 
 @Test func mc68040RegisterArithmeticDecodeBoundariesAndFetchFaults() throws {
-    for operation: UInt16 in [0x9000, 0xB000, 0xD000] {
+    for operation: UInt16 in [0x8000, 0x9000, 0xB000, 0xC000, 0xD000] {
         for low: UInt16 in 0..<0x1000 {
             let opcode = operation | low
-            let supported = (low >> 6) & 7 < 3 && (low >> 3) & 7 == 0
+            let opmode = (low >> 6) & 7, mode = (low >> 3) & 7, register = low & 7
+            let addressForm = opmode & 3 == 3, toEA = opmode >= 4 && !addressForm
+            let logical = operation == 0x8000 || operation == 0xC000 || (operation == 0xB000 && toEA)
+            let byte = !addressForm && opmode & 3 == 0
+            let invalid = (addressForm && (operation == 0x8000 || operation == 0xC000))
+                || (mode == 7 && register > (toEA ? 1 : 4)) || (toEA && mode == 1)
+                || (toEA && mode == 0 && operation != 0xB000) || (mode == 1 && (byte || logical))
             var cpu = MC68040()
             cpu.statusRegister = 0x371F
             cpu.programCounter = 0x4080_0100
             let before = cpu
             var bus = Execution040Bus()
             bus.put([opcode], at: cpu.programCounter)
-            if supported {
+            if !invalid {
                 bus.failOnAccess = 1
                 #expect(throws: Execution040Bus.Fault.access) { try cpu.step(memory: &bus) }
             } else {
@@ -383,6 +389,51 @@ private func check040Arithmetic(_ initial: MC68040, opcode: UInt16, bits: Int, s
             #expect(bus.accesses.count == 1)
         }
     }
+}
+
+@Test func mc68040MemoryArithmeticAndLogic() throws {
+    func run(_ words: [UInt16], _ setup: (inout MC68040, inout TestBus) -> Void) throws -> (MC68040, TestBus) {
+        var bus = TestBus()
+        for (offset, word) in words.enumerated() {
+            bus.ram[0x1000 + offset * 2] = UInt8(word >> 8)
+            bus.ram[0x1001 + offset * 2] = UInt8(truncatingIfNeeded: word)
+        }
+        var cpu = MC68040()
+        cpu.programCounter = 0x1000
+        setup(&cpu, &bus)
+        try cpu.step(memory: &bus)
+        return (cpu, bus)
+    }
+    // CMP.L -(A0),D0 (Quadra 700 ROM at $2E0C): equal sets Z, A0 predecremented.
+    var (cpu, bus) = try run([0xB0A0]) { cpu, bus in
+        cpu[address: 0] = 0x2004; cpu[data: 0] = 0x1234_5678; cpu.statusRegister = 0x2710
+        bus.ram.replaceSubrange(0x2000..<0x2004, with: [0x12, 0x34, 0x56, 0x78])
+    }
+    #expect(cpu[address: 0] == 0x2000)
+    #expect(cpu.statusRegister == 0x2714)
+    // ADD.W D1,(A2): memory destination with carry and X.
+    (cpu, bus) = try run([0xD352]) { cpu, bus in
+        cpu[data: 1] = 2; cpu[address: 2] = 0x2000; bus.ram[0x2000] = 0xFF; bus.ram[0x2001] = 0xFF
+    }
+    #expect(bus.ram[0x2000] == 0 && bus.ram[0x2001] == 1)
+    #expect(cpu.statusRegister & 0x1F == 0x11)
+    // SUBA.W #2,A3 sign-extends and leaves flags alone.
+    (cpu, _) = try run([0x96FC, 0xFFFF]) { cpu, _ in cpu[address: 3] = 0x10; cpu.statusRegister = 0x271F }
+    #expect(cpu[address: 3] == 0x11)
+    #expect(cpu.statusRegister == 0x271F)
+    // CMPA.W #$8000,A4 compares the sign-extended long.
+    (cpu, _) = try run([0xB8FC, 0x8000]) { cpu, _ in cpu[address: 4] = 0xFFFF_8000; cpu.statusRegister = 0x2700 }
+    #expect(cpu.statusRegister == 0x2704)
+    // AND.L (A5)+,D2 / OR.B #$80,D3 / EOR.W D4,D5.
+    (cpu, _) = try run([0xC49D]) { cpu, bus in
+        cpu[address: 5] = 0x2000; cpu[data: 2] = 0xF0F0_F0F0; cpu.statusRegister = 0x2713
+        bus.ram.replaceSubrange(0x2000..<0x2004, with: [0xFF, 0, 0xFF, 0])
+    }
+    #expect(cpu[data: 2] == 0xF000_F000 && cpu[address: 5] == 0x2004 && cpu.statusRegister == 0x2718)
+    (cpu, _) = try run([0x863C, 0x0080]) { cpu, _ in cpu[data: 3] = 0x1234_5601 }
+    #expect(cpu[data: 3] == 0x1234_5681 && cpu.statusRegister & 0xF == 8)
+    (cpu, _) = try run([0xB945]) { cpu, _ in cpu[data: 4] = 0xFFFF; cpu[data: 5] = 0xAAAA_FFFF }
+    #expect(cpu[data: 5] == 0xAAAA_0000 && cpu.statusRegister & 0xF == 4)
 }
 
 
