@@ -5,6 +5,21 @@
 /// MMU, cache, FPU, timing and exceptions other than TRAP/selected privilege faults
 /// remain unimplemented. RTE supports format 0 only, not guest format errors.
 public struct MC68040: Equatable, Sendable {
+    /// Raw Motorola extended format; the 16 memory padding bits are not register state.
+    public struct FPRegister: Equatable, Sendable {
+        public var exponent: UInt16
+        public var significand: UInt64
+        @inlinable public init(exponent: UInt16 = 0x7FFF, significand: UInt64 = .max) {
+            self.exponent = exponent
+            self.significand = significand
+        }
+    }
+    public var floatingPointRegisters = [FPRegister](repeating: FPRegister(), count: 8)
+    public var floatingPointControl: UInt32 = 0
+    public var floatingPointStatus: UInt32 = 0
+    public var floatingPointInstructionAddress: UInt32 = 0
+    @usableFromInline var floatingPointNull = true
+
     @usableFromInline var dataRegisters = MC68000.Registers()
     @usableFromInline var addressRegisters = MC68000.Registers()
     @usableFromInline var status: UInt16 = 0x2700
