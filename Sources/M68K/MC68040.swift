@@ -235,6 +235,8 @@ public struct MC68040: Equatable, Sendable {
         var next = self
         next.programCounter = base
         switch opcode {
+        case 0xF200...0xF23F:
+            try next.floatingPointInstruction(opcode, instructionAddress: programCounter, memory: &memory)
         case 0xF300...0xF37F:
             // MC68040UM 9.7.1: four-byte null/idle frames, supervisor only.
             let restore = opcode & 0x40 != 0
