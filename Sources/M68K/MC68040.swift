@@ -15,6 +15,29 @@ public struct MC68040: Equatable, Sendable {
     public var vectorBaseRegister: UInt32 = 0
     @usableFromInline var cacheControl: UInt32 = 0
     @usableFromInline var translationControl: UInt32 = 0
+    @usableFromInline var instructionTranslation0: UInt32 = 0
+    @usableFromInline var instructionTranslation1: UInt32 = 0
+    @usableFromInline var dataTranslation0: UInt32 = 0
+    @usableFromInline var dataTranslation1: UInt32 = 0
+
+    /// TTR state (MC68040UM 3.1.3). Reserved bits read as zero.
+    /// With TC disabled, addresses remain physical; cache/UPA signals are not modelled.
+    @inlinable public var instructionTransparentTranslationRegister0: UInt32 {
+        get { instructionTranslation0 }
+        set { instructionTranslation0 = newValue & 0xFFFF_E364 }
+    }
+    @inlinable public var instructionTransparentTranslationRegister1: UInt32 {
+        get { instructionTranslation1 }
+        set { instructionTranslation1 = newValue & 0xFFFF_E364 }
+    }
+    @inlinable public var dataTransparentTranslationRegister0: UInt32 {
+        get { dataTranslation0 }
+        set { dataTranslation0 = newValue & 0xFFFF_E364 }
+    }
+    @inlinable public var dataTransparentTranslationRegister1: UInt32 {
+        get { dataTranslation1 }
+        set { dataTranslation1 = newValue & 0xFFFF_E364 }
+    }
 
     /// TC enable/page-size state (MC68040UM 3.1.2), not address translation.
     @inlinable public var translationControlRegister: UInt32 {
@@ -61,6 +84,7 @@ public struct MC68040: Equatable, Sendable {
 
     public enum ExecutionError: Error, Equatable {
         case addressTranslationNotImplemented
+        case transparentTranslationProtectionNotImplemented
         case traceNotImplemented
         case stackFrameNotImplemented(format: UInt16)
     }
@@ -98,6 +122,12 @@ public struct MC68040: Equatable, Sendable {
     /// CPU state commits only on success; bus reads and partial writes cannot be undone.
     @inlinable public mutating func step<Bus: M68KBus>(memory: inout Bus) throws {
         guard translationControl & 0x8000 == 0 else { throw ExecutionError.addressTranslationNotImplemented }
+        // Conservative subset boundary, not an address-match check or guest access fault.
+        // Stop even on reads/nonmatching addresses until write protection is implemented.
+        guard ![instructionTranslation0, instructionTranslation1, dataTranslation0, dataTranslation1]
+            .contains(where: { $0 & 0x8004 == 0x8004 }) else {
+            throw ExecutionError.transparentTranslationProtectionNotImplemented
+        }
         guard status & 0xC000 == 0 else { throw ExecutionError.traceNotImplemented }
         let opcode = try memory.readAlignedWord(at: programCounter)
         let base = programCounter &+ 2
@@ -198,7 +228,7 @@ public struct MC68040: Equatable, Sendable {
                 else { next[address: register] = userStackPointer }
             }
         case 0x4E7A, 0x4E7B:
-            // MOVEC subset: CACR, TC and the existing stack/vector registers.
+            // MOVEC subset: CACR, TC, TTRs and the existing stack/vector registers.
             if status & 0x2000 == 0 {
                 try next.enterShortException(vector: 8, savedPC: programCounter, memory: &memory)
                 break
@@ -211,6 +241,10 @@ public struct MC68040: Equatable, Sendable {
             switch control {
             case 0x002: value = cacheControlRegister
             case 0x003: value = translationControlRegister
+            case 0x004: value = instructionTransparentTranslationRegister0
+            case 0x005: value = instructionTransparentTranslationRegister1
+            case 0x006: value = dataTransparentTranslationRegister0
+            case 0x007: value = dataTransparentTranslationRegister1
             case 0x800: value = userStackPointer
             case 0x801: value = vectorBaseRegister
             case 0x803: value = masterStackPointer
@@ -226,6 +260,10 @@ public struct MC68040: Equatable, Sendable {
                 switch control {
                 case 0x002: next.cacheControlRegister = source
                 case 0x003: next.translationControlRegister = source
+                case 0x004: next.instructionTransparentTranslationRegister0 = source
+                case 0x005: next.instructionTransparentTranslationRegister1 = source
+                case 0x006: next.dataTransparentTranslationRegister0 = source
+                case 0x007: next.dataTransparentTranslationRegister1 = source
                 case 0x800: next.userStackPointer = source
                 case 0x801: next.vectorBaseRegister = source
                 case 0x803: next.masterStackPointer = source
@@ -401,6 +439,11 @@ public struct MC68040: Equatable, Sendable {
         vectorBaseRegister = 0
         cacheControl = 0
         translationControl &= 0x4000 // Reset clears E but preserves P (MC68040UM 3.1.2).
+        // External reset disables all TTRs (MC68040UM 3.6.1).
+        instructionTranslation0 &= ~0x8000
+        instructionTranslation1 &= ~0x8000
+        dataTranslation0 &= ~0x8000
+        dataTranslation1 &= ~0x8000
         interruptStackPointer = stackPointer
         programCounter = entry
     }
