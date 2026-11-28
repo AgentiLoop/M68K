@@ -57,6 +57,95 @@ extension MC68040 {
                 if store { try Self.writeExtended(floatingPointRegisters[fp], at: address, memory: &memory) }
                 else { floatingPointRegisters[fp] = try Self.readExtended(at: address, memory: &memory) }
             }
+        } else if word & 0xE000 == 0x6000 {
+            // Extended stores are bit-exact; other destination formats remain explicit stops.
+            guard word & 0x1C7F == 0x0800, mode >= 2,
+                  mode != 7 || register <= 1 else { throw invalid }
+            guard case .memory(let address) = try operand(mode: mode, register: register, size: 12,
+                                                          cursor: &cursor, opcode: opcode, memory: &memory) else { throw invalid }
+            let value = floatingPointRegisters[Int((word >> 7) & 7)]
+            try Self.writeExtended(value, at: address, memory: &memory)
+            floatingPointInstructionAddress = instructionAddress
+        } else if word & 0xA000 == 0 {
+            guard #available(macOS 15.0, *) else { throw FPUError.arithmeticRequiresMacOS15 }
+            let encodedOperation = Int(word & 0x7F)
+            let operation: Int
+            let precision: Int
+            switch encodedOperation {
+            case 0x40, 0x44: operation = 0; precision = encodedOperation == 0x40 ? 24 : 53
+            case 0x58, 0x5C: operation = 0x18; precision = encodedOperation == 0x58 ? 24 : 53
+            case 0x5A, 0x5E: operation = 0x1A; precision = encodedOperation == 0x5A ? 24 : 53
+            case 0x60, 0x64: operation = 0x20; precision = encodedOperation == 0x60 ? 24 : 53
+            case 0x62, 0x66: operation = 0x22; precision = encodedOperation == 0x62 ? 24 : 53
+            case 0x63, 0x67: operation = 0x23; precision = encodedOperation == 0x63 ? 24 : 53
+            case 0x68, 0x6C: operation = 0x28; precision = encodedOperation == 0x68 ? 24 : 53
+            case 0, 0x18, 0x1A, 0x20, 0x22, 0x23, 0x28, 0x38, 0x3A:
+                operation = encodedOperation
+                switch (floatingPointControl >> 6) & 3 {
+                case 0: precision = 64
+                case 1: precision = 24
+                case 2: precision = 53
+                default: throw invalid
+                }
+            default: throw invalid
+            }
+            let source: FPRegister
+            if word & 0x4000 == 0 {
+                guard opcode & 0x3F == 0 else { throw invalid }
+                source = floatingPointRegisters[Int((word >> 10) & 7)]
+            } else {
+                let format = Int((word >> 10) & 7)
+                guard [0, 1, 2, 4, 5, 6].contains(format), mode != 1,
+                      mode != 7 || register <= 4,
+                      mode != 0 || [0, 1, 4, 6].contains(format) else { throw invalid }
+                let size = [4, 4, 12, 0, 2, 8, 1][format]
+                let ea: Operand
+                if mode == 7 && register == 4 && size > 4 {
+                    ea = .memory(cursor); cursor &+= UInt32(size)
+                } else {
+                    ea = try operand(mode: mode, register: register, size: size,
+                                     cursor: &cursor, opcode: opcode, memory: &memory)
+                }
+                if format == 2 || format == 5 {
+                    guard case .memory(let address) = ea else { throw invalid }
+                    if format == 2 { source = try Self.readExtended(at: address, memory: &memory) }
+                    else {
+                        let high = try Self.readOperandLong(at: address, memory: &memory)
+                        let low = try Self.readOperandLong(at: address &+ 4, memory: &memory)
+                        source = .binary(UInt64(high) << 32 | UInt64(low), double: true)
+                    }
+                } else {
+                    let raw = try read(ea, size: size, memory: &memory)
+                    switch format {
+                    case 0: source = .integer(Int32(bitPattern: raw))
+                    case 1: source = .binary(UInt64(raw), double: false)
+                    case 4: source = .integer(Int32(Int16(bitPattern: UInt16(raw))))
+                    default: source = .integer(Int32(Int8(bitPattern: UInt8(raw))))
+                    }
+                }
+            }
+            let destination = Int((word >> 7) & 7)
+            var flags: UInt32 = 0
+            let result: FPRegister?
+            let condition: UInt32
+            if operation == 0x38 {
+                result = nil
+                condition = try FPRegister.compare(floatingPointRegisters[destination], source, flags: &flags)
+            } else if operation == 0x3A {
+                try source.checkedNormal()
+                result = nil
+                condition = source.quieted(flags: &flags).conditionCodes
+            } else {
+                result = try FPRegister.calculate(operation, source: source,
+                    destination: floatingPointRegisters[destination], precision: precision,
+                    mode: Int((floatingPointControl >> 4) & 3), flags: &flags)
+                condition = result!.conditionCodes
+            }
+            // Enabled traps need architectural pending-operation frames; never silently ignore them.
+            if flags & floatingPointControl & 0xFF00 != 0 { throw FPUError.enabledException(flags) }
+            floatingPointStatus = (floatingPointStatus & 0x00FF_00F8) | condition | flags
+            floatingPointInstructionAddress = instructionAddress
+            if let result { floatingPointRegisters[destination] = result }
         } else {
             throw invalid
         }
