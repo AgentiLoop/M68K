@@ -103,11 +103,7 @@ import M68K
                 try cpu.step(memory: &bus)
                 #expect(cpu == expected)
                 let accessCount = bus.accesses.count
-                if restored & 0xC000 != 0 {
-                    #expect(throws: MC68040.ExecutionError.traceNotImplemented) { try cpu.step(memory: &bus) }
-                } else {
-                    #expect(throws: CPUError.addressError(address: expected.programCounter, isWrite: false)) { try cpu.step(memory: &bus) }
-                }
+                #expect(throws: CPUError.addressError(address: expected.programCounter, isWrite: false)) { try cpu.step(memory: &bus) }
                 #expect(cpu == expected)
                 #expect(bus.accesses.count == accessCount)
             }
@@ -199,11 +195,6 @@ import M68K
             #expect(cpu == expected)
             #expect(cpu.statusRegister == UInt16(value) & 0xF71F)
             #expect(bus.accesses.map(\.address) == [0xFFFF_FFFE, 0])
-            if value & 0xC000 != 0 {
-                #expect(throws: MC68040.ExecutionError.traceNotImplemented) { try cpu.step(memory: &bus) }
-                #expect(cpu == expected)
-                #expect(bus.accesses.count == 2)
-            }
         }
     }
 }

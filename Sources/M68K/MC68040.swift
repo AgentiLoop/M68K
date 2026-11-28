@@ -77,6 +77,10 @@ public struct MC68040: Equatable, Sendable {
     @usableFromInline var translationCache = MC68040TranslationCache.Handle()
     /// Set by STOP; cleared when an interrupt is accepted.
     @usableFromInline var stopped = false
+    /// Per-instruction bookkeeping for tracing: the vector of an exception the instruction
+    /// took (0 = none) and whether a trace exception follows it.
+    @usableFromInline var instructionException: UInt16 = 0
+    @usableFromInline var tracePending = false
     @inlinable public var isStopped: Bool { stopped }
 
 
@@ -151,6 +155,7 @@ public struct MC68040: Equatable, Sendable {
 
     /// Functional frame layout, not bus-cycle ordering or double-fault emulation.
     @inlinable mutating func enterShortException<Bus: M68KBus>(vector: UInt16, savedPC: UInt32, memory: inout Bus) throws {
+        instructionException = vector
         let savedStatus = status
         status = (status | 0x2000) & ~0xC000
         let stack = self[address: 7] &- 8
@@ -165,6 +170,7 @@ public struct MC68040: Equatable, Sendable {
     /// (MC68040UM 8.4.2; divide by zero, CHK, TRAPcc, TRAPV, trace).
     @inlinable mutating func enterFormat2Exception<Bus: M68KBus>(vector: UInt16, savedPC: UInt32, instructionAddress: UInt32,
                                                                 memory: inout Bus) throws {
+        instructionException = vector
         let savedStatus = status
         status = (status | 0x2000) & ~0xC000
         let stack = self[address: 7] &- 12
@@ -203,7 +209,18 @@ public struct MC68040: Equatable, Sendable {
     @inlinable public mutating func step<Bus: M68KBus>(memory: inout Bus) throws {
         let instructionAddress = programCounter
         do {
-            try translated(memory: &memory, supervisor: status & 0x2000 != 0) { cpu, bus in try cpu.execute(memory: &bus) }
+            try translated(memory: &memory, supervisor: status & 0x2000 != 0) { cpu, bus in
+                try cpu.execute(memory: &bus)
+                cpu.instructionException = 0
+                guard cpu.tracePending else { return }
+                // Trace (MC68040UM 8.2.? / 8.4.2): format $2 frame, vector 9, stacking the next
+                // PC and the traced instruction's address; T1/T0 are cleared on entry.
+                cpu.tracePending = false
+                cpu.stopped = false
+                try cpu.enterFormat2Exception(vector: 9, savedPC: cpu.programCounter,
+                                              instructionAddress: instructionAddress, memory: &bus)
+                cpu.instructionException = 0
+            }
         } catch let fault as M68KAccessFault {
             try takeAccessFault(address: fault.faultAddress, write: fault.faultIsWrite, pc: instructionAddress, memory: &memory)
         } catch let fault as MC68040TranslationFault {
@@ -252,6 +269,7 @@ public struct MC68040: Equatable, Sendable {
             next.stopped = false
             try next.enterShortException(vector: UInt16(24 + level), savedPC: cpu.programCounter, memory: &bus)
             next.status = (next.status & 0xE8FF) | UInt16(level) << 8
+            next.instructionException = 0
             cpu = next
             accepted = true
         }
@@ -260,11 +278,11 @@ public struct MC68040: Equatable, Sendable {
 
     @inlinable mutating func execute<Bus: M68KBus>(memory: inout Bus) throws {
         guard !stopped else { return }
-        guard status & 0xC000 == 0 else { throw ExecutionError.traceNotImplemented }
         let opcode = try memory.readAlignedWord(at: programCounter)
         let base = programCounter &+ 2
         var next = self
         next.programCounter = base
+        next.instructionException = 0
         switch opcode {
         // Most frequent instructions first: guarded cases are tested in order, and none of
         // the cases below matches these opcodes, so the order does not change decoding.
@@ -404,6 +422,7 @@ public struct MC68040: Equatable, Sendable {
                 default:
                     next = self
                     try next.enterShortException(vector: 14, savedPC: programCounter, memory: &memory)
+                    next.tracePending = traces(opcode, base: base, after: next)
                     self = next
                     return
                 }
@@ -1200,7 +1219,31 @@ public struct MC68040: Equatable, Sendable {
         default:
             throw CPUError.unsupportedInstruction(opcode: opcode, address: programCounter)
         }
+        next.tracePending = traces(opcode, base: base, after: next)
         self = next
+    }
+
+    /// Whether the instruction just executed from this (pre-instruction) state is followed
+    /// by a trace exception. T1: every instruction. T0: change of flow — taken branches,
+    /// jumps, calls, returns and SR writes. An instruction that took an exception is traced
+    /// only for TRAP #n, TRAPV, CHK and divide by zero (as on the MC68000 core); other
+    /// exceptions (privilege, line A/F, illegal) are not. Instruction-level approximation.
+    @inlinable func traces(_ opcode: UInt16, base: UInt32, after next: MC68040) -> Bool {
+        let mode = status & 0xC000
+        guard mode != 0 else { return false }
+        let vector = next.instructionException
+        if vector != 0 { return (32...47).contains(vector) || (5...7).contains(vector) }
+        if mode & 0x8000 != 0 { return true }
+        switch opcode {
+        case 0x6000...0x6FFF:
+            let short = opcode & 0xFF
+            let fallThrough = base &+ (short == 0 ? 2 : short == 0xFF ? 4 : 0)
+            return opcode & 0xFE00 == 0x6000 || next.programCounter != fallThrough // BRA/BSR always
+        case _ where opcode & 0xF0F8 == 0x50C8: return next.programCounter != base &+ 2 // DBcc
+        case 0x4E73, 0x4E74, 0x4E75, 0x4E77, 0x007C, 0x027C, 0x0A7C: return true // RTE RTD RTS RTR, xxxI #,SR
+        case _ where opcode & 0xFF80 == 0x4E80 || opcode & 0xFFC0 == 0x46C0: return true // JSR/JMP, MOVE to SR
+        default: return false
+        }
     }
 
     @inlinable func conditionHolds(_ condition: Int) -> Bool {

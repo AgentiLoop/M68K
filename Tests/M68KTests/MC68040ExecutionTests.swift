@@ -98,17 +98,10 @@ import M68K
         #expect(throws: CPUError.unsupportedInstruction(opcode: opcode, address: 0)) { try cpu.step(memory: &bus) }
         #expect(cpu == expected)
     }
-    for trace: UInt16 in [0x4000, 0x8000, 0xC000] {
-        cpu.statusRegister = trace
-        expected = cpu
-        bus.accesses = []
-        #expect(throws: MC68040.ExecutionError.traceNotImplemented) { try cpu.step(memory: &bus) }
-        #expect(cpu == expected)
-        #expect(bus.accesses.isEmpty)
-    }
     cpu.statusRegister = 0
     cpu.programCounter = 1
     expected = cpu
+    bus.accesses = []
     #expect(throws: CPUError.addressError(address: 1, isWrite: false)) { try cpu.step(memory: &bus) }
     #expect(cpu == expected)
     #expect(bus.accesses.isEmpty)
@@ -486,4 +479,38 @@ private struct Execution040Bus: M68KBus {
     mutating func writeByte(_ value: UInt8, at address: UInt32) throws { try write(UInt32(value), at: address, size: 1) }
     mutating func writeWord(_ value: UInt16, at address: UInt32) throws { try write(UInt32(value), at: address, size: 2) }
     mutating func writeLong(_ value: UInt32, at address: UInt32) throws { try write(value, at: address, size: 4) }
+}
+
+/// Trace (MC68040UM 8.4.2): format $2 frame on vector 9 after the traced instruction.
+@Test func mc68040TraceTakesFormat2Exception() throws {
+    // T1 traces a NOP; T0 traces BRA but not NOP or an untaken BNE.
+    for (status, opcode, traced): (UInt16, UInt16, Bool) in [
+        (0xA700, 0x4E71, true), (0x6700, 0x4E71, false), (0x6700, 0x6004, true),
+        (0x6704, 0x6604, false), (0x6700, 0x6604, true), (0x2700, 0x6004, false),
+    ] {
+        var bus = Execution040Bus()
+        bus.put([opcode], at: 0x1000)
+        bus.put([0x0000, 0x4000], at: 0x24) // vector 9 -> $4000
+        var cpu = MC68040()
+        cpu.statusRegister = status
+        cpu.programCounter = 0x1000
+        cpu[address: 7] = 0x8000
+        try cpu.step(memory: &bus)
+        let next: UInt32 = opcode == 0x4E71 ? 0x1002 : opcode == 0x6004 || status & 4 == 0 ? 0x1006 : 0x1002
+        func word(_ address: Int) -> UInt16 {
+            UInt16(bus.bytes[UInt32(address)] ?? 0) << 8 | UInt16(bus.bytes[UInt32(address + 1)] ?? 0)
+        }
+        if traced {
+            #expect(cpu.programCounter == 0x4000)
+            #expect(cpu.statusRegister & 0xC000 == 0 && cpu.statusRegister & 0x2000 != 0)
+            #expect(cpu[address: 7] == 0x8000 - 12)
+            #expect(word(0x8000 - 12) == status)
+            #expect(word(0x8000 - 10) == UInt16(next >> 16) && word(0x8000 - 8) == UInt16(next & 0xFFFF))
+            #expect(word(0x8000 - 6) == 0x2024)
+            #expect(word(0x8000 - 2) == 0x1000)
+        } else {
+            #expect(cpu.programCounter == next)
+            #expect(cpu[address: 7] == 0x8000)
+        }
+    }
 }
