@@ -37,7 +37,7 @@ public final class MC68040TranslationCache: Equatable, @unchecked Sendable {
 
 public struct MC68040TranslatingBus<Base: M68KBus>: M68KBus {
     @usableFromInline let base: UnsafeMutablePointer<Base>
-    @usableFromInline let transparent: [UInt32]
+    @usableFromInline let transparent: (UInt32, UInt32, UInt32, UInt32)
     @usableFromInline var rootPointer: UInt32
     @usableFromInline let userRoot: UInt32
     @usableFromInline let supervisorRoot: UInt32
@@ -49,7 +49,7 @@ public struct MC68040TranslatingBus<Base: M68KBus>: M68KBus {
     @inlinable init(base: UnsafeMutablePointer<Base>, cpu: MC68040, supervisor: Bool, enabled: Bool = true) {
         self.base = base
         self.enabled = enabled
-        transparent = [cpu.instructionTranslation0, cpu.instructionTranslation1, cpu.dataTranslation0, cpu.dataTranslation1]
+        transparent = (cpu.instructionTranslation0, cpu.instructionTranslation1, cpu.dataTranslation0, cpu.dataTranslation1)
         rootPointer = supervisor ? cpu.supervisorRootPointer : cpu.userRootPointer
         userRoot = cpu.userRootPointer
         supervisorRoot = cpu.supervisorRootPointer
@@ -62,9 +62,20 @@ public struct MC68040TranslatingBus<Base: M68KBus>: M68KBus {
         MC68040TranslationFault(address: address, isWrite: write, supervisor: supervisor)
     }
 
+    @inlinable func transparentRegister(_ index: Int) -> UInt32 {
+        switch index {
+        case 0: return transparent.0
+        case 1: return transparent.1
+        case 2: return transparent.2
+        default: return transparent.3
+        }
+    }
+
     @inlinable mutating func translate(_ address: UInt32, write: Bool) throws -> UInt32 {
         guard enabled else { return address }
-        for register in transparent where register & 0x8000 != 0 {
+        for index in 0..<4 {
+            let register = transparentRegister(index)
+            guard register & 0x8000 != 0 else { continue }
             let mask = (register >> 16) & 0xFF
             guard (address >> 24) | mask == (register >> 24) | mask else { continue }
             let field = (register >> 13) & 3
@@ -147,7 +158,9 @@ public struct MC68040TranslatingBus<Base: M68KBus>: M68KBus {
         defer { (self.supervisor, rootPointer) = saved }
         self.supervisor = supervisor
         rootPointer = supervisor ? supervisorRoot : userRoot
-        for register in transparent where register & 0x8000 != 0 {
+        for index in 0..<4 {
+            let register = transparentRegister(index)
+            guard register & 0x8000 != 0 else { continue }
             let mask = (register >> 16) & 0xFF
             guard (address >> 24) | mask == (register >> 24) | mask else { continue }
             let field = (register >> 13) & 3
