@@ -1,10 +1,15 @@
 # M68K
 
-A Motorola 68000 CPU core in Swift, as a Swift package (library `M68K`). It
-contains no machine-specific code: a machine supplies its memory map through
-the `M68KBus` protocol and drives the CPU one instruction at a time. It was
-written for [MacMiga](https://github.com/AgentiLoop/MacMiga), an Amiga 500
-emulator for macOS, and is meant to be reused for other 68000 machines.
+Motorola 68000 and MC68040 CPU cores in Swift, as a Swift package (library
+`M68K`). It contains no machine-specific code: a machine supplies its memory map
+through the `M68KBus` protocol and drives the CPU one instruction at a time.
+
+Used by:
+
+- [MacMiga](https://github.com/AgentiLoop/MacMiga), an Amiga 500 emulator for
+  macOS (`MC68000`).
+- [MacClassic](https://github.com/AgentiLoop/MacClassic), a Macintosh Classic
+  (`MC68000`) and experimental Quadra 700 (`MC68040`) emulator.
 
 ## Requirements
 
@@ -14,7 +19,7 @@ Swift 6 (tools version 6.0), macOS 13 or later.
 
 ```swift
 dependencies: [
-    .package(url: "https://github.com/AgentiLoop/M68K.git", from: "1.0.0")
+    .package(url: "https://github.com/AgentiLoop/M68K.git", from: "1.1.0")
 ],
 targets: [
     .target(name: "MyMachine", dependencies: [.product(name: "M68K", package: "M68K")])
@@ -60,8 +65,19 @@ let clocks = try cpu.step(memory: &bus)   // one instruction, its time in CPU cl
 - The members are `@inlinable`, so a release build of the client compiles the
   CPU specialized for its bus type.
 
-Not implemented: the 68010 and later (68030/68040 with MMU and FPU), the
-prefetch queue, and the placement in time of bus cycles inside an instruction.
+Not implemented in `MC68000`: the prefetch queue and the placement in time of
+bus cycles inside an instruction. The 68010, 68020 and 68030 have no cores.
+
+### MC68040 (since 1.1.0)
+
+`MC68040` is a functional (untimed) 68040 core with the same `reset`, `step`
+and `interrupt` shape; `step` returns no clock count. It covers the integer
+instruction set including 68020+ addressing, bit fields, MOVEC, MOVE16,
+CINV/CPUSH, trace exceptions, the MMU (transparent translation registers,
+4/8 KB page tables, PTEST, PFLUSH) with access-error format $7 frames, and an
+FPU subset (FMOVE, arithmetic, compare, FSAVE/FRESTORE idle/null frames).
+A bus reports /TEA by throwing an error conforming to `M68KAccessFault`.
+See the doc comments in `Sources/M68K/MC68040*.swift` for exact limits.
 
 ## Test
 
