@@ -314,27 +314,69 @@ public struct MC68040: Equatable, Sendable {
             next.status &= 0xFFF0
             if value == 0 { next.status |= 4 }
             if value & 0x8000_0000 != 0 { next.status |= 8 }
-        case _ where [UInt16(0x9000), 0xB000, 0xD000].contains(opcode & 0xF000)
-            && opcode & 0x0138 == 0 && opcode & 0x00C0 != 0x00C0:
-            // Register-source ADD/SUB/CMP, byte/word/long (M68000PRM).
-            let size = Int((opcode >> 6) & 3)
-            let mask: UInt32 = size == 0 ? 0xFF : size == 1 ? 0xFFFF : 0xFFFF_FFFF
-            let sign: UInt32 = size == 0 ? 0x80 : size == 1 ? 0x8000 : 0x8000_0000
-            let destination = Int((opcode >> 9) & 7)
-            let source = self[data: Int(opcode & 7)] & mask
-            let original = self[data: destination]
-            let operand = original & mask
-            let add = opcode & 0xF000 == 0xD000
-            let compare = opcode & 0xF000 == 0xB000
-            let result = (add ? operand &+ source : operand &- source) & mask
-            let carry = add ? UInt64(operand) + UInt64(source) > UInt64(mask) : source > operand
-            let overflow = (add ? ~(operand ^ source) : operand ^ source) & (operand ^ result) & sign != 0
-            next.status &= compare ? 0xFFF0 : 0xFFE0
-            if result == 0 { next.status |= 4 }
-            if result & sign != 0 { next.status |= 8 }
-            if overflow { next.status |= 2 }
-            if carry { next.status |= compare ? 1 : 0x11 }
-            if !compare { next[data: destination] = (original & ~mask) | result }
+        case _ where [UInt16(0x8000), 0x9000, 0xB000, 0xC000, 0xD000].contains(opcode & 0xF000):
+            // OR/SUB/CMP/EOR/AND/ADD and SUBA/CMPA/ADDA, all addressing modes (M68000PRM).
+            // DIV/MUL, ADDX/SUBX, CMPM, ABCD/SBCD, EXG and PACK/UNPK remain unsupported.
+            let group = opcode & 0xF000
+            let opmode = Int((opcode >> 6) & 7)
+            let mode = Int((opcode >> 3) & 7), register = Int(opcode & 7)
+            let dn = Int((opcode >> 9) & 7)
+            let addressForm = opmode & 3 == 3
+            let toEA = opmode >= 4 && !addressForm
+            let compare = group == 0xB000 && !toEA
+            let logical = group == 0x8000 || group == 0xC000 || (group == 0xB000 && toEA)
+            let size = addressForm ? (opmode == 3 ? 2 : 4) : 1 << (opmode & 3)
+            let unsupported = CPUError.unsupportedInstruction(opcode: opcode, address: programCounter)
+            if addressForm && (group == 0x8000 || group == 0xC000) { throw unsupported }
+            if mode == 7 && register > (toEA ? 1 : 4) { throw unsupported }
+            if toEA && mode == 1 { throw unsupported }
+            if toEA && mode == 0 && group != 0xB000 { throw unsupported }
+            if mode == 1 && (size == 1 || logical) { throw unsupported }
+            var cursor = base
+            let mask: UInt32 = size == 1 ? 0xFF : size == 2 ? 0xFFFF : .max
+            let ea = try next.operand(mode: mode, register: register, size: size, cursor: &cursor, opcode: opcode, memory: &memory)
+            let eaValue = try next.read(ea, size: size, memory: &memory)
+            let width: UInt32 = addressForm ? .max : mask
+            let sign: UInt32 = width == 0xFF ? 0x80 : width == 0xFFFF ? 0x8000 : 0x8000_0000
+            let source: UInt32, operand: UInt32
+            if toEA {
+                source = next[data: dn] & mask
+                operand = eaValue
+            } else if addressForm {
+                source = size == 2 ? Self.signExtend(UInt16(eaValue)) : eaValue
+                operand = next[address: dn]
+            } else {
+                source = eaValue
+                operand = next[data: dn] & mask
+            }
+            let result: UInt32
+            if logical {
+                result = group == 0x8000 ? operand | source : group == 0xC000 ? operand & source : operand ^ source
+                next.status &= 0xFFF0
+                if result == 0 { next.status |= 4 }
+                if result & sign != 0 { next.status |= 8 }
+            } else {
+                let add = group == 0xD000
+                result = (add ? operand &+ source : operand &- source) & width
+                if compare || !addressForm {
+                    let carry = add ? UInt64(operand) + UInt64(source) > UInt64(width) : source > operand
+                    let overflow = (add ? ~(operand ^ source) : operand ^ source) & (operand ^ result) & sign != 0
+                    next.status &= compare ? 0xFFF0 : 0xFFE0
+                    if result == 0 { next.status |= 4 }
+                    if result & sign != 0 { next.status |= 8 }
+                    if overflow { next.status |= 2 }
+                    if carry { next.status |= compare ? 1 : 0x11 }
+                }
+            }
+            if compare {
+            } else if addressForm {
+                next[address: dn] = result
+            } else if toEA {
+                try next.write(result, to: ea, size: size, memory: &memory)
+            } else {
+                next[data: dn] = (next[data: dn] & ~mask) | result
+            }
+            next.programCounter = cursor
         case _ where opcode & 0xFF38 == 0x0800 || opcode & 0xF138 == 0x0100:
             // Register-destination BTST/BCHG/BCLR/BSET (M68000PRM).
             let bitNumber: UInt32
