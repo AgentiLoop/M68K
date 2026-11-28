@@ -1,8 +1,9 @@
-/// MC68040 functional subset: integer state, reset, NOP, MOVEQ, branches and RTS.
+/// MC68040 functional subset: integer state, basic branches and short exceptions.
 /// No machine-specific mapping is applied; accesses use the supplied bus directly.
-/// References: Motorola MC68040UM sections 2.2, 7.3, 8.2.10; M68000PRM
-/// instruction entries for Bcc, BRA, BSR, MOVEQ, NOP and RTS.
-/// MMU, cache, FPU, timing and exception processing remain unimplemented.
+/// References: Motorola MC68040UM sections 2.2, 7.3, 8.2.3, 8.2.5, 8.2.10, 8.4.1;
+/// M68000PRM instruction entries, including RESET, RTE and MOVE USP.
+/// MMU, cache, FPU, timing and exceptions other than TRAP/selected privilege faults
+/// remain unimplemented. RTE supports format 0 only, not guest format errors.
 public struct MC68040: Equatable, Sendable {
     @usableFromInline var dataRegisters = MC68000.Registers()
     @usableFromInline var addressRegisters = MC68000.Registers()
@@ -46,6 +47,33 @@ public struct MC68040: Equatable, Sendable {
 
     public enum ExecutionError: Error, Equatable {
         case traceNotImplemented
+        case stackFrameNotImplemented(format: UInt16)
+    }
+
+    /// Functional frame layout, not bus-cycle ordering or double-fault emulation.
+    @inlinable mutating func enterShortException<Bus: M68KBus>(vector: UInt16, savedPC: UInt32, memory: inout Bus) throws {
+        let savedStatus = status
+        status = (status | 0x2000) & ~0xC000
+        let stack = self[address: 7] &- 8
+        try Self.writeOperandWord(savedStatus, at: stack, memory: &memory)
+        try Self.writeOperandLong(savedPC, at: stack &+ 2, memory: &memory)
+        try Self.writeOperandWord(vector * 4, at: stack &+ 6, memory: &memory)
+        programCounter = try Self.readOperandLong(at: vectorBaseRegister &+ UInt32(vector) * 4, memory: &memory)
+        self[address: 7] = stack
+    }
+
+    @inlinable static func readOperandWord<Bus: M68KBus>(at address: UInt32, memory: inout Bus) throws -> UInt16 {
+        if address & 1 == 0 { return try memory.readWord(at: address) }
+        let high = try memory.readByte(at: address)
+        return UInt16(high) << 8 | UInt16(try memory.readByte(at: address &+ 1))
+    }
+
+    @inlinable static func writeOperandWord<Bus: M68KBus>(_ value: UInt16, at address: UInt32, memory: inout Bus) throws {
+        if address & 1 == 0 { try memory.writeWord(value, at: address) }
+        else {
+            try memory.writeByte(UInt8(value >> 8), at: address)
+            try memory.writeByte(UInt8(truncatingIfNeeded: value), at: address &+ 1)
+        }
     }
 
     /// Executes one instruction from the documented subset; no cycle count is supplied.
@@ -61,6 +89,27 @@ public struct MC68040: Equatable, Sendable {
         next.programCounter = base
         switch opcode {
         case 0x4E71: break // NOP
+        case 0x4E40...0x4E4F:
+            try next.enterShortException(vector: 32 + (opcode & 15), savedPC: base, memory: &memory)
+        case 0x4E60...0x4E6F, 0x4E70, 0x4E73:
+            if status & 0x2000 == 0 {
+                try next.enterShortException(vector: 8, savedPC: programCounter, memory: &memory)
+            } else if opcode == 0x4E70 {
+                memory.resetDevices()
+            } else if opcode == 0x4E73 {
+                let stack = self[address: 7]
+                let restoredStatus = try Self.readOperandWord(at: stack, memory: &memory)
+                let restoredPC = try Self.readOperandLong(at: stack &+ 2, memory: &memory)
+                let format = try Self.readOperandWord(at: stack &+ 6, memory: &memory) >> 12
+                guard format == 0 else { throw ExecutionError.stackFrameNotImplemented(format: format) }
+                next[address: 7] = stack &+ 8
+                next.statusRegister = restoredStatus
+                next.programCounter = restoredPC
+            } else {
+                let register = Int(opcode & 7)
+                if opcode & 8 == 0 { next.userStackPointer = self[address: register] }
+                else { next[address: register] = userStackPointer }
+            }
         case 0x4E75: // RTS; data operands need not be aligned.
             next.programCounter = try Self.readOperandLong(at: self[address: 7], memory: &memory)
             next[address: 7] = self[address: 7] &+ 4
