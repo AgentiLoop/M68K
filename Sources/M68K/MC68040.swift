@@ -221,6 +221,27 @@ public struct MC68040: Equatable, Sendable {
         next.programCounter = base
         switch opcode {
         case 0x4E71: break // NOP
+        case 0xF548...0xF54F, 0xF568...0xF56F:
+            // PTESTW/PTESTR (An) (MC68040UM 3.5): translate using DFC and set MMUSR.
+            // Sets R and the physical page on success, B on a fault; T/S/U/M/W detail is minimal.
+            if status & 0x2000 == 0 {
+                try next.enterShortException(vector: 8, savedPC: programCounter, memory: &memory)
+                break
+            }
+            let logical = self[address: Int(opcode & 7)]
+            let write = opcode & 0x20 == 0
+            var result: UInt32 = 0
+            try withUnsafeMutablePointer(to: &memory) { pointer in
+                var bus = MC68040TranslatingBus(base: pointer, cpu: self, supervisor: destinationFunctionCode & 4 != 0,
+                                                enabled: translationControl & 0x8000 != 0)
+                do {
+                    let physical = try bus.translate(logical, write: write)
+                    result = (physical & 0xFFFF_F000) | 1
+                } catch is MC68040TranslationFault {
+                    result = 0x800
+                }
+            }
+            next.mmuStatusRegister = result
         case 0xF500...0xF51F:
             // PFLUSHN/PFLUSH/PFLUSHAN/PFLUSHA (MC68040UM 3.4.1): privileged; this core has no
             // architectural ATC; the host translation cache is simply flushed.

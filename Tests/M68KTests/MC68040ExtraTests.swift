@@ -98,3 +98,8 @@ private func runX(_ words: [UInt16], _ setup: (inout MC68040, inout TestBus) -> 
     (cpu, bus) = try runX([0xF603, 0x0000, 0x4000]) { cpu, bus in cpu[address: 3] = 0x2000; bus.ram[0x2000] = 0x55 }
     #expect(bus.ram[0x4000] == 0x55 && cpu[address: 3] == 0x2010)
 }
+
+@Test func mc68040PtestIdentityWithoutTranslation() throws {
+    let (cpu, _) = try runX([0xF569]) { cpu, _ in cpu.statusRegister = 0x2700; cpu[address: 1] = 0x0012_3456 }
+    #expect(cpu.mmuStatusRegister == 0x0012_3001 && cpu.programCounter == 0x1002)
+}
