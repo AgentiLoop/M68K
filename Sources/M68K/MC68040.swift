@@ -370,7 +370,8 @@ public struct MC68040: Equatable, Sendable {
             next.programCounter = try Self.readOperandLong(at: stack &+ 2, memory: &memory)
             next[address: 7] = stack &+ 6
             next.status = (status & 0xFF00) | (condition & 0x1F)
-        case _ where [UInt16(0x40C0), 0x42C0, 0x44C0, 0x4AC0, 0x4800].contains(opcode & 0xFFC0)
+        case _ where (opcode & 0xFFC0 == 0x40C0 || opcode & 0xFFC0 == 0x42C0
+            || opcode & 0xFFC0 == 0x44C0 || opcode & 0xFFC0 == 0x4AC0 || opcode & 0xFFC0 == 0x4800)
             && opcode & 0x0038 != 0x0008:
             // MOVE from SR (privileged), MOVE from/to CCR, TAS and NBCD (M68000PRM).
             let mode = Int((opcode >> 3) & 7), register = Int(opcode & 7)
@@ -809,7 +810,8 @@ public struct MC68040: Equatable, Sendable {
                 }
             }
             next.programCounter = cursor
-        case _ where [UInt16(0x8000), 0x9000, 0xB000, 0xC000, 0xD000].contains(opcode & 0xF000):
+        case _ where opcode & 0xF000 == 0x8000 || opcode & 0xF000 == 0x9000
+            || opcode & 0xF000 == 0xB000 || opcode & 0xF000 == 0xC000 || opcode & 0xF000 == 0xD000:
             // OR/SUB/CMP/EOR/AND/ADD and SUBA/CMPA/ADDA, all addressing modes (M68000PRM).
             // DIV/MUL, ADDX/SUBX, CMPM, ABCD/SBCD, EXG and PACK/UNPK remain unsupported.
             let group = opcode & 0xF000
@@ -901,7 +903,9 @@ public struct MC68040: Equatable, Sendable {
             default: break
             }
             next.programCounter = cursor
-        case _ where [UInt16(0x0000), 0x0200, 0x0400, 0x0600, 0x0A00, 0x0C00].contains(opcode & 0xFF00)
+        case _ where (opcode & 0xFF00 == 0x0000 || opcode & 0xFF00 == 0x0200
+            || opcode & 0xFF00 == 0x0400 || opcode & 0xFF00 == 0x0600
+            || opcode & 0xFF00 == 0x0A00 || opcode & 0xFF00 == 0x0C00)
             && opcode & 0x00C0 != 0x00C0:
             // ORI/ANDI/SUBI/ADDI/EORI/CMPI, including ORI/ANDI/EORI to CCR/SR (M68000PRM).
             let kind = opcode & 0xFF00
@@ -958,7 +962,7 @@ public struct MC68040: Equatable, Sendable {
             let group = opcode & 0xFF00
             let unsupported = CPUError.unsupportedInstruction(opcode: opcode, address: programCounter)
             var cursor = base
-            if s != 3 && [UInt16(0x4000), 0x4200, 0x4400, 0x4600, 0x4A00].contains(group) {
+            if s != 3 && (group == 0x4000 || group == 0x4200 || group == 0x4400 || group == 0x4600 || group == 0x4A00) {
                 let size = 1 << s
                 let test = group == 0x4A00
                 guard mode != 7 || register <= (test ? 4 : 1), mode != 1 || (test && size != 1) else { throw unsupported }
