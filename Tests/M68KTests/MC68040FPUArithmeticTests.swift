@@ -99,7 +99,7 @@ private func arithmeticCPU(_ words: [UInt16]) throws -> (MC68040, TestBus) {
     let original = cpu
     #expect(throws: MC68040.FPUError.enabledException(0x0410)) { try cpu.step(memory: &bus) }
     #expect(cpu == original)
-    (cpu, bus) = try arithmeticCPU([0xF200, 0x000E]) // FSIN is not silently treated as FMOVE.
+    (cpu, bus) = try arithmeticCPU([0xF200, 0x0005]) // An unassigned operation is not silently treated as FMOVE.
     #expect(throws: CPUError.unsupportedInstruction(opcode: 0xF200, address: 0x1000)) { try cpu.step(memory: &bus) }
 }
 
@@ -321,26 +321,26 @@ private func arithmeticCPU(_ words: [UInt16]) throws -> (MC68040, TestBus) {
     #expect(cpu.floatingPointRegisters[1] == .integer(1) && cpu.floatingPointStatus == 0 && cpu.programCounter == 0x100C)
 
     let denormal = FP(exponent: 0, significand: 0x4000_0000_0000_0000) // 2^-16384
-    #expect(try FP.function(0x1E, denormal, precision: 64, mode: 0, flags: &flags) == .integer(-16384))
-    #expect(try FP.function(0x1F, denormal, precision: 64, mode: 0, flags: &flags) == .integer(1))
-    #expect(try FP.function(0x1E, .zero(true), precision: 64, mode: 0, flags: &flags) == .zero(true) && flags == 0)
-    #expect(try FP.function(0x1F, .infinity(false), precision: 64, mode: 0, flags: &flags).isNaN && flags == 0x2080)
+    #expect(FP.function(0x1E, denormal, precision: 64, mode: 0, flags: &flags) == .integer(-16384))
+    #expect(FP.function(0x1F, denormal, precision: 64, mode: 0, flags: &flags) == .integer(1))
+    #expect(FP.function(0x1E, .zero(true), precision: 64, mode: 0, flags: &flags) == .zero(true) && flags == 0)
+    #expect(FP.function(0x1F, .infinity(false), precision: 64, mode: 0, flags: &flags).isNaN && flags == 0x2080)
 
     flags = 0
-    #expect(try FP.function(4, .integer(4), precision: 64, mode: 0, flags: &flags) == .integer(2))
-    #expect(try FP.function(4, .integer(9), precision: 64, mode: 0, flags: &flags) == .integer(3))
+    #expect(FP.function(4, .integer(4), precision: 64, mode: 0, flags: &flags) == .integer(2))
+    #expect(FP.function(4, .integer(9), precision: 64, mode: 0, flags: &flags) == .integer(3))
     let quarter = FP(exponent: 0x3FFD, significand: 0x8000_0000_0000_0000)
-    #expect(try FP.function(4, quarter, precision: 64, mode: 0, flags: &flags) == FP(exponent: 0x3FFE, significand: 0x8000_0000_0000_0000))
-    #expect(try FP.function(4, denormal, precision: 64, mode: 0, flags: &flags) == FP(exponent: 0x1FFF, significand: 0x8000_0000_0000_0000))
-    #expect(try FP.function(4, .zero(true), precision: 64, mode: 0, flags: &flags) == .zero(true) && flags == 0)
-    let root2 = try FP.function(4, .integer(2), precision: 64, mode: 0, flags: &flags)
+    #expect(FP.function(4, quarter, precision: 64, mode: 0, flags: &flags) == FP(exponent: 0x3FFE, significand: 0x8000_0000_0000_0000))
+    #expect(FP.function(4, denormal, precision: 64, mode: 0, flags: &flags) == FP(exponent: 0x1FFF, significand: 0x8000_0000_0000_0000))
+    #expect(FP.function(4, .zero(true), precision: 64, mode: 0, flags: &flags) == .zero(true) && flags == 0)
+    let root2 = FP.function(4, .integer(2), precision: 64, mode: 0, flags: &flags)
     #expect(root2 == FP(exponent: 0x3FFF, significand: 0xB504_F333_F9DE_6484) && flags == 0x0208)
     // The square of the rounded root brackets 2 within one unit in the last place.
     var ignored: UInt32 = 0
     let below = try FP.calculate(0x23, source: root2, destination: root2, precision: 64, mode: 1, flags: &ignored)
     #expect(below == FP(exponent: 0x3FFF, significand: 0xFFFF_FFFF_FFFF_FFFF))
     flags = 0
-    #expect(try FP.function(4, .integer(-1), precision: 64, mode: 0, flags: &flags).isNaN && flags == 0x2080)
+    #expect(FP.function(4, .integer(-1), precision: 64, mode: 0, flags: &flags).isNaN && flags == 0x2080)
     // FDSQRT FP0,FP1 rounds to double whatever the FPCR says.
     (cpu, bus) = try arithmeticCPU([0xF200, 0x00C5])
     cpu.floatingPointRegisters[0] = .integer(2)
@@ -350,11 +350,8 @@ private func arithmeticCPU(_ words: [UInt16]) throws -> (MC68040, TestBus) {
     #expect(cpu.floatingPointStatus == 0x0208)
 
     flags = 0
-    #expect(try FP.function(0x16, .zero(false), precision: 64, mode: 0, flags: &flags) == .infinity(true) && flags == 0x0410)
-    #expect(try FP.function(0x16, .infinity(false), precision: 64, mode: 0, flags: &flags) == .infinity(false))
-    #expect(throws: MC68040.FPUError.unsupportedArithmetic(0x16)) {
-        try FP.function(0x16, .integer(8), precision: 64, mode: 0, flags: &flags)
-    }
+    #expect(FP.elementary(0x16, .zero(false), precision: 64, mode: 0, flags: &flags) == .infinity(true) && flags == 0x0410)
+    #expect(FP.elementary(0x16, .infinity(false), precision: 64, mode: 0, flags: &flags) == .infinity(false))
 }
 
 @Test func mc68040FPURemainderScaleAndSetOnCondition() throws {
@@ -440,8 +437,8 @@ private func arithmeticCPU(_ words: [UInt16]) throws -> (MC68040, TestBus) {
     cpu.floatingPointStatus = 0x0100_0000; cpu[data: 0] = 0xFF
     try cpu.step(memory: &bus)
     #expect(cpu[data: 0] == 0 && cpu.floatingPointStatus == 0x0100_8080)
-    (cpu, bus) = try arithmeticCPU([0xF249, 0x0001, 0x0010])
-    #expect(throws: CPUError.unsupportedInstruction(opcode: 0xF249, address: 0x1000)) { try cpu.step(memory: &bus) }
+    (cpu, bus) = try arithmeticCPU([0xF27D, 0x0001, 0x0010]) // mode 7 register 5 is no FScc or FTRAPcc form
+    #expect(throws: CPUError.unsupportedInstruction(opcode: 0xF27D, address: 0x1000)) { try cpu.step(memory: &bus) }
     (cpu, bus) = try arithmeticCPU([0xF240, 0x0020])
     #expect(throws: CPUError.unsupportedInstruction(opcode: 0xF240, address: 0x1000)) { try cpu.step(memory: &bus) }
 }
