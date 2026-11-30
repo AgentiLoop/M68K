@@ -58,12 +58,14 @@ extension MC68040 {
                 else { fpRegisters[fp] = try Self.readExtended(at: address, memory: &memory) }
             }
         } else if word & 0xE000 == 0x6000 {
-            // FMOVE FPn,<ea>. Extended stores are bit-exact; packed decimal remains an explicit stop.
+            // FMOVE FPn,<ea>. Extended stores are bit-exact. Packed decimal takes its k-factor
+            // from the extension word (format 3) or from a data register (format 7).
             let format = Int((word >> 10) & 7)
-            guard [0, 1, 2, 4, 5, 6].contains(format), word & 0x7F == 0, mode != 1,
+            let packed = format == 3 || format == 7
+            guard format != 7 || word & 0x0F == 0, packed || word & 0x7F == 0, mode != 1,
                   mode != 0 || [0, 1, 4, 6].contains(format),
                   mode != 7 || register <= 1 else { throw invalid }
-            let size = [4, 4, 12, 0, 2, 8, 1][format]
+            let size = [4, 4, 12, 12, 2, 8, 1, 12][format]
             let ea = try operand(mode: mode, register: register, size: size,
                                  cursor: &cursor, opcode: opcode, memory: &memory)
             let value = fpRegisters[Int((word >> 7) & 7)]
@@ -74,16 +76,26 @@ extension MC68040 {
                 guard #available(macOS 15.0, *) else { throw FPUError.arithmeticRequiresMacOS15 }
                 let rounding = Int((floatingPointControl >> 4) & 3)
                 var flags: UInt32 = 0
-                let bits = format == 1 || format == 5
-                    ? value.binaryBits(double: format == 5, mode: rounding, flags: &flags)
-                    : UInt64(value.integerBits(size * 8, mode: rounding, flags: &flags))
-                if flags & floatingPointControl & 0xFF00 != 0 { throw FPUError.enabledException(flags) }
-                if format == 5 {
+                if packed {
                     guard case .memory(let address) = ea else { throw invalid }
-                    try Self.writeOperandLong(UInt32(bits >> 32), at: address, memory: &memory)
-                    try Self.writeOperandLong(UInt32(truncatingIfNeeded: bits), at: address &+ 4, memory: &memory)
+                    let raw = Int(format == 3 ? UInt32(word) : self[data: Int((word >> 4) & 7)]) & 0x7F
+                    let words = value.packedDecimal(kFactor: raw >= 64 ? raw - 128 : raw, mode: rounding, flags: &flags)
+                    if flags & floatingPointControl & 0xFF00 != 0 { throw FPUError.enabledException(flags) }
+                    for (index, long) in words.enumerated() {
+                        try Self.writeOperandLong(long, at: address &+ UInt32(index * 4), memory: &memory)
+                    }
                 } else {
-                    try write(UInt32(truncatingIfNeeded: bits), to: ea, size: size, memory: &memory)
+                    let bits = format == 1 || format == 5
+                        ? value.binaryBits(double: format == 5, mode: rounding, flags: &flags)
+                        : UInt64(value.integerBits(size * 8, mode: rounding, flags: &flags))
+                    if flags & floatingPointControl & 0xFF00 != 0 { throw FPUError.enabledException(flags) }
+                    if format == 5 {
+                        guard case .memory(let address) = ea else { throw invalid }
+                        try Self.writeOperandLong(UInt32(bits >> 32), at: address, memory: &memory)
+                        try Self.writeOperandLong(UInt32(truncatingIfNeeded: bits), at: address &+ 4, memory: &memory)
+                    } else {
+                        try write(UInt32(truncatingIfNeeded: bits), to: ea, size: size, memory: &memory)
+                    }
                 }
                 floatingPointStatus = (floatingPointStatus & 0x0FFF_00F8) | flags
             }
@@ -113,7 +125,7 @@ extension MC68040 {
             case 0x62, 0x66: operation = 0x22; precision = encodedOperation == 0x62 ? 24 : 53
             case 0x63, 0x67: operation = 0x23; precision = encodedOperation == 0x63 ? 24 : 53
             case 0x68, 0x6C: operation = 0x28; precision = encodedOperation == 0x68 ? 24 : 53
-            case 0, 0x01, 0x03, 0x04, 0x16, 0x18, 0x1A, 0x1E, 0x1F, 0x20, 0x21, 0x22, 0x23, 0x25, 0x26, 0x28, 0x38, 0x3A:
+            case 0...0x04, 0x06, 0x08...0x0A, 0x0C...0x12, 0x14...0x16, 0x18...0x1A, 0x1C...0x28, 0x30...0x38, 0x3A:
                 operation = encodedOperation
                 switch (floatingPointControl >> 6) & 3 {
                 case 0: precision = 64
@@ -124,15 +136,16 @@ extension MC68040 {
             default: throw invalid
             }
             let source: FPRegister
+            var sourceFlags: UInt32 = 0
             if word & 0x4000 == 0 {
                 guard opcode & 0x3F == 0 else { throw invalid }
                 source = fpRegisters[Int((word >> 10) & 7)]
             } else {
                 let format = Int((word >> 10) & 7)
-                guard [0, 1, 2, 4, 5, 6].contains(format), mode != 1,
+                guard format != 7, mode != 1,
                       mode != 7 || register <= 4,
                       mode != 0 || [0, 1, 4, 6].contains(format) else { throw invalid }
-                let size = [4, 4, 12, 0, 2, 8, 1][format]
+                let size = [4, 4, 12, 12, 2, 8, 1][format]
                 let ea: Operand
                 if mode == 7 && register == 4 && size > 4 {
                     ea = .memory(cursor); cursor &+= UInt32(size)
@@ -140,10 +153,15 @@ extension MC68040 {
                     ea = try operand(mode: mode, register: register, size: size,
                                      cursor: &cursor, opcode: opcode, memory: &memory)
                 }
-                if format == 2 || format == 5 {
+                if format == 2 || format == 3 || format == 5 {
                     guard case .memory(let address) = ea else { throw invalid }
                     if format == 2 { source = try Self.readExtended(at: address, memory: &memory) }
-                    else {
+                    else if format == 3 {
+                        // Packed decimal: converted here, so its INEX1 joins the operation's flags.
+                        let words = try (0..<3).map { try Self.readOperandLong(at: address &+ UInt32($0 * 4), memory: &memory) }
+                        source = FPRegister.packedDecimal(words, precision: 64, mode: Int((floatingPointControl >> 4) & 3),
+                                                          flags: &sourceFlags)
+                    } else {
                         let high = try Self.readOperandLong(at: address, memory: &memory)
                         let low = try Self.readOperandLong(at: address &+ 4, memory: &memory)
                         source = .binary(UInt64(high) << 32 | UInt64(low), double: true)
@@ -159,8 +177,9 @@ extension MC68040 {
                 }
             }
             let destination = Int((word >> 7) & 7)
-            var flags: UInt32 = 0
+            var flags = sourceFlags
             let result: FPRegister?
+            var cosine: (register: Int, value: FPRegister)?
             let condition: UInt32
             if operation == 0x38 {
                 result = nil
@@ -173,9 +192,20 @@ extension MC68040 {
                 result = FPRegister.integral(source, mode: operation == 0x03 ? 1 : Int((floatingPointControl >> 4) & 3),
                                              flags: &flags)
                 condition = result!.conditionCodes
-            } else if [0x04, 0x16, 0x1E, 0x1F].contains(operation) {
-                result = try FPRegister.function(operation, source, precision: precision,
-                                                 mode: Int((floatingPointControl >> 4) & 3), flags: &flags)
+            } else if [0x04, 0x1E, 0x1F].contains(operation) {
+                result = FPRegister.function(operation, source, precision: precision,
+                                             mode: Int((floatingPointControl >> 4) & 3), flags: &flags)
+                condition = result!.conditionCodes
+            } else if operation & 0x78 == 0x30 {
+                // FSINCOS FPm,FPc:FPs. With FPc and FPs the same register the sine is kept.
+                let both = FPRegister.sineAndCosine(source, precision: precision,
+                                                    mode: Int((floatingPointControl >> 4) & 3), flags: &flags)
+                result = both.sine
+                cosine = (operation & 7, both.cosine)
+                condition = both.sine.conditionCodes
+            } else if (0x02..<0x18).contains(operation) || [0x19, 0x1C, 0x1D].contains(operation) {
+                result = FPRegister.elementary(operation, source, precision: precision,
+                                               mode: Int((floatingPointControl >> 4) & 3), flags: &flags)
                 condition = result!.conditionCodes
             } else if [0x21, 0x25, 0x26].contains(operation) {
                 var quotient: UInt32?
@@ -197,6 +227,7 @@ extension MC68040 {
             if flags & floatingPointControl & 0xFF00 != 0 { throw FPUError.enabledException(flags) }
             floatingPointStatus = (floatingPointStatus & 0x00FF_00F8) | condition | flags
             floatingPointInstructionAddress = instructionAddress
+            if let cosine { fpRegisters[cosine.register] = cosine.value }
             if let result { fpRegisters[destination] = result }
         } else {
             throw invalid

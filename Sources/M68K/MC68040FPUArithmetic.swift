@@ -55,10 +55,11 @@ extension MC68040.FPRegister {
         return (value >> shift) | (value & ((UInt128(1) << shift) - 1) == 0 ? 0 : 1)
     }
 
-    // The leading bit is at 66, leaving three guard/round/sticky bits.
+    // The leading bit is at 66, leaving three guard/round/sticky bits. `extendedRange`
+    // keeps the extended exponent limits at a narrower precision (FSGLDIV, FSGLMUL).
     @available(macOS 15.0, *)
     static func rounded(sign: Bool, exponent: Int, significand: UInt128, precision: Int,
-                        mode: Int, flags: inout UInt32) -> Self {
+                        mode: Int, flags: inout UInt32, extendedRange: Bool = false) -> Self {
         if significand == 0 { return .zero(sign) }
         var exponent = exponent, significand = significand
         let top = 127 - significand.leadingZeroBitCount
@@ -67,7 +68,7 @@ extension MC68040.FPRegister {
         exponent += top - 66
         // Underflow with the trap disabled, as FPSP x_unfl.sa: denormalize to the rounding
         // precision's threshold exponent (sgl $3F81, dbl $3C01, ext 0), then round.
-        let minimum = precision == 24 ? -126 : precision == 53 ? -1022 : -16383
+        let minimum = extendedRange ? -16383 : precision == 24 ? -126 : precision == 53 ? -1022 : -16383
         let tiny = exponent < minimum
         if tiny { significand = jam(significand, by: minimum - exponent); exponent = minimum }
         let shift = 67 - precision
@@ -82,7 +83,7 @@ extension MC68040.FPRegister {
         }
         if tiny { flags |= discarded != 0 ? 0x0820 : 0x0800 } // UNFL; accrued UNFL only if inexact
         if retained >> precision != 0 { retained >>= 1; exponent += 1 }
-        let maximum = precision == 24 ? 127 : precision == 53 ? 1023 : 16383
+        let maximum = extendedRange ? 16383 : precision == 24 ? 127 : precision == 53 ? 1023 : 16383
         if exponent > maximum {
             flags |= 0x1248 // OVFL, INEX2, accrued OVFL/INEX
             if mode == 0 || (mode == 2 && sign) || (mode == 3 && !sign) { return .infinity(sign) }
@@ -102,9 +103,14 @@ extension MC68040.FPRegister {
         return value
     }
 
+    /// FSGLDIV ($24) and FSGLMUL ($27) divide and multiply the full operands and round the
+    /// result to a single-precision significand within the extended exponent range.
     @available(macOS 15.0, *)
-    static func calculate(_ operation: Int, source: Self, destination: Self, precision: Int,
+    static func calculate(_ encoded: Int, source: Self, destination: Self, precision: Int,
                           mode: Int, flags: inout UInt32) throws -> Self {
+        let single = encoded == 0x24 || encoded == 0x27
+        let operation = single ? encoded - 4 : encoded
+        let precision = single ? 24 : precision
         let unary = [0, 0x18, 0x1A].contains(operation)
         if source.isNaN || (!unary && destination.isNaN) {
             let s = source.quieted(flags: &flags)
@@ -145,8 +151,8 @@ extension MC68040.FPRegister {
             if s.isInfinite || d.isInfinite { return .infinity(sign) }
             if s.isZero || d.isZero { return .zero(sign) }
             let product = UInt128(sn.significand) * UInt128(dn.significand)
-            return rounded(sign: sign, exponent: sn.exponent + dn.exponent,
-                               significand: jam(product, by: 60), precision: precision, mode: mode, flags: &flags)
+            return rounded(sign: sign, exponent: sn.exponent + dn.exponent, significand: jam(product, by: 60),
+                           precision: precision, mode: mode, flags: &flags, extendedRange: single)
         }
         if operation == 0x20 {
             if (s.isZero && d.isZero) || (s.isInfinite && d.isInfinite) { return invalid() }
@@ -164,8 +170,8 @@ extension MC68040.FPRegister {
                 remainder <<= 1
             }
             if remainder != 0 { quotient |= 1 }
-            return rounded(sign: sign, exponent: exponent,
-                               significand: quotient, precision: precision, mode: mode, flags: &flags)
+            return rounded(sign: sign, exponent: exponent, significand: quotient,
+                           precision: precision, mode: mode, flags: &flags, extendedRange: single)
         }
         throw MC68040.FPUError.unsupportedArithmetic(operation)
     }
@@ -270,11 +276,9 @@ extension MC68040.FPRegister {
                        precision: precision, mode: mode, flags: &flags)
     }
 
-    /// FSQRT ($04), FGETEXP ($1E), FGETMAN ($1F), and FLOG2 ($16) for the operands that
-    /// need no series: zero gives minus infinity with DZ, plus infinity itself. FLOG2 of
-    /// any other number, like the other transcendental functions, remains an explicit stop.
+    /// FSQRT ($04), FGETEXP ($1E) and FGETMAN ($1F).
     @available(macOS 15.0, *)
-    static func function(_ operation: Int, _ source: Self, precision: Int, mode: Int, flags: inout UInt32) throws -> Self {
+    static func function(_ operation: Int, _ source: Self, precision: Int, mode: Int, flags: inout UInt32) -> Self {
         if source.isNaN { return source.quieted(flags: &flags) }
         func invalid() -> Self { flags |= 0x2080; return .init() }
         let (exponent, significand) = source.normalized
@@ -286,11 +290,6 @@ extension MC68040.FPRegister {
             if source.isInfinite { return invalid() }
             if source.isZero { return .zero(source.negative) }
             return .init(exponent: 0x3FFF | (source.negative ? 0x8000 : 0), significand: significand)
-        case 0x16:
-            if source.isZero { flags |= 0x0410; return .infinity(true) }
-            if source.negative { return invalid() }
-            if source.isInfinite { return source }
-            throw MC68040.FPUError.unsupportedArithmetic(operation)
         default:
             if source.isZero { return .zero(source.negative) }
             if source.negative { return invalid() }
@@ -363,8 +362,6 @@ extension MC68040.FPRegister {
         if r == 0 { return .zero(destination.negative) }
         return rounded(sign: negative, exponent: scale, significand: r << 3, precision: precision, mode: mode, flags: &flags)
     }
-
-
 
     static func compare(_ destination: Self, _ source: Self, flags: inout UInt32) -> UInt32 {
         if source.isNaN || destination.isNaN {
