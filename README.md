@@ -75,11 +75,14 @@ and `interrupt` shape; `step` returns no clock count. It covers the integer
 instruction set including 68020+ addressing, bit fields, MOVEC, MOVE16,
 CINV/CPUSH, trace exceptions, the MMU (transparent translation registers,
 4/8 KB page tables, PTEST, PFLUSH) with access-error format $7 frames, and an
-FPU subset (FMOVE in the integer, single, double and extended formats, FMOVECR,
-arithmetic, FSQRT, FMOD/FREM, FSCALE, FGETEXP/FGETMAN, FINT/FINTRZ, compare, FBcc, FScc,
-FSAVE/FRESTORE idle/null frames; no transcendental functions). Denormalized and
-unnormalized operands and underflowing results are computed in the core rather than
-trapped to software.
+FPU (FMOVE in every format including packed decimal, FMOVECR, arithmetic, FSGLMUL/FSGLDIV,
+FSQRT, FMOD/FREM, FSCALE, FGETEXP/FGETMAN, FINT/FINTRZ, compare, FBcc, FScc, FDBcc, FTRAPcc,
+FSAVE/FRESTORE idle/null frames, and the transcendental functions). A real 68040 traps
+the transcendental and packed-decimal instructions, and denormalized or unnormalized
+operands, to Motorola's FPSP; this core computes them itself. Transcendental results
+are rounded from a 128-bit working value and tested against correctly rounded
+references, but are not claimed to match the FPSP bit for bit. Enabled FPU exception
+traps are not delivered to the guest: `step` throws `FPUError.enabledException`.
 A bus reports /TEA by throwing an error conforming to `M68KAccessFault`.
 See the doc comments in `Sources/M68K/MC68040*.swift` for exact limits.
 
