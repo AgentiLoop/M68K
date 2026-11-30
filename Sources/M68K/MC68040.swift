@@ -124,14 +124,16 @@ public struct MC68040: Equatable, Sendable {
         set { status = newValue & 0xF71F }
     }
 
+    // The register getters, `traces`, `indexedAddress` and `read` are forced inline: called
+    // out of line on a CPU held in memory, each first copies the whole 293-byte value.
     @inlinable public subscript(data index: Int) -> UInt32 {
-        get { dataRegisters[index] }
+        @inline(__always) get { dataRegisters[index] }
         set { dataRegisters[index] = newValue }
     }
 
     /// A7 selects USP in user mode, otherwise ISP (M clear) or MSP (M set).
     @inlinable public subscript(address index: Int) -> UInt32 {
-        get {
+        @inline(__always) get {
             precondition((0..<8).contains(index))
             if index != 7 { return addressRegisters[index] }
             if status & 0x2000 == 0 { return userStackPointer }
@@ -276,11 +278,19 @@ public struct MC68040: Equatable, Sendable {
         return accepted
     }
 
+    /// Runs the instruction on this value in place. `previous`, the one copy made per
+    /// instruction, serves the reads of pre-instruction state and restores it on a throw.
     @inlinable mutating func execute<Bus: M68KBus>(memory: inout Bus) throws {
         guard !stopped else { return }
+        let previous = self
+        do { try previous.executeInstruction(into: &self, memory: &memory) }
+        catch { self = previous; throw error }
+    }
+
+    /// `self` is the state before the instruction; `next` starts equal to it and receives the effects.
+    @inlinable func executeInstruction<Bus: M68KBus>(into next: inout MC68040, memory: inout Bus) throws {
         let opcode = try memory.readAlignedWord(at: programCounter)
         let base = programCounter &+ 2
-        var next = self
         next.programCounter = base
         next.instructionException = 0
         switch opcode {
@@ -436,7 +446,6 @@ public struct MC68040: Equatable, Sendable {
                     next = self
                     try next.enterShortException(vector: 14, savedPC: programCounter, memory: &memory)
                     next.tracePending = traces(opcode, base: base, after: next)
-                    self = next
                     return
                 }
             } else {
@@ -1233,7 +1242,6 @@ public struct MC68040: Equatable, Sendable {
             throw CPUError.unsupportedInstruction(opcode: opcode, address: programCounter)
         }
         next.tracePending = traces(opcode, base: base, after: next)
-        self = next
     }
 
     /// Whether the instruction just executed from this (pre-instruction) state is followed
@@ -1241,7 +1249,7 @@ public struct MC68040: Equatable, Sendable {
     /// jumps, calls, returns and SR writes. An instruction that took an exception is traced
     /// only for TRAP #n, TRAPV, CHK and divide by zero (as on the MC68000 core); other
     /// exceptions (privilege, line A/F, illegal) are not. Instruction-level approximation.
-    @inlinable func traces(_ opcode: UInt16, base: UInt32, after next: MC68040) -> Bool {
+    @inlinable @inline(__always) func traces(_ opcode: UInt16, base: UInt32, after next: MC68040) -> Bool {
         let mode = status & 0xC000
         guard mode != 0 else { return false }
         let vector = next.instructionException
@@ -1342,8 +1350,8 @@ public struct MC68040: Equatable, Sendable {
     }
 
     /// Brief (scaled) and full extension formats, including memory indirection (M68000PRM 2.2.6–2.2.9).
-    @inlinable func indexedAddress<Bus: M68KBus>(base: UInt32, cursor: inout UInt32, opcode: UInt16,
-                                                memory: inout Bus) throws -> UInt32 {
+    @inlinable @inline(__always) func indexedAddress<Bus: M68KBus>(base: UInt32, cursor: inout UInt32, opcode: UInt16,
+                                                               memory: inout Bus) throws -> UInt32 {
         let word = try memory.readAlignedWord(at: cursor)
         cursor &+= 2
         let register = Int((word >> 12) & 7)
@@ -1382,7 +1390,7 @@ public struct MC68040: Equatable, Sendable {
         return try Self.readOperandLong(at: effectiveBase &+ baseDisplacement, memory: &memory) &+ index &+ outer
     }
 
-    @inlinable func read<Bus: M68KBus>(_ operand: Operand, size: Int, memory: inout Bus) throws -> UInt32 {
+    @inlinable @inline(__always) func read<Bus: M68KBus>(_ operand: Operand, size: Int, memory: inout Bus) throws -> UInt32 {
         let mask: UInt32 = size == 1 ? 0xFF : size == 2 ? 0xFFFF : .max
         switch operand {
         case .data(let register): return self[data: register] & mask
