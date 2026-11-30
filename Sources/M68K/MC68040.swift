@@ -399,17 +399,41 @@ public struct MC68040: Equatable, Sendable {
             next[address: 7] = self[address: 7] &+ 4
         case 0xF200...0xF23F:
             try next.floatingPointInstruction(opcode, instructionAddress: programCounter, memory: &memory)
-        case 0xF240...0xF27F where opcode & 0x38 != 0x08 && (opcode & 0x38 != 0x38 || opcode & 7 <= 1):
-            // FScc <ea>: the byte becomes all ones when the extension word's predicate holds.
-            // FDBcc (mode 1) and FTRAPcc (mode 7, registers 2–4) remain explicit stops.
+        case 0xF240...0xF27F where opcode & 0x3F <= 0x3C:
+            // FScc, FDBcc and FTRAPcc share an extension word holding the predicate.
             let predicate = try memory.readAlignedWord(at: base)
             guard predicate & 0xFFE0 == 0 else { throw CPUError.unsupportedInstruction(opcode: opcode, address: programCounter) }
-            var cursor = base &+ 2
-            let target = try next.operand(mode: Int((opcode >> 3) & 7), register: Int(opcode & 7), size: 1,
-                                          cursor: &cursor, opcode: opcode, memory: &memory)
-            let holds = try next.floatingPointConditionHolds(Int(predicate))
-            try next.write(holds ? 0xFF : 0, to: target, size: 1, memory: &memory)
-            next.programCounter = cursor
+            let mode = Int((opcode >> 3) & 7), register = Int(opcode & 7)
+            if mode == 1 {
+                // FDBcc Dn,<label>: as DBcc, with the displacement counted from its own
+                // address (MAME m68kfpu.cpp fdbcc).
+                let displacement = Self.signExtend(try memory.readAlignedWord(at: base &+ 2))
+                next.programCounter = base &+ 4
+                if !(try next.floatingPointConditionHolds(Int(predicate))) {
+                    let count = UInt16(truncatingIfNeeded: self[data: register]) &- 1
+                    next[data: register] = (self[data: register] & 0xFFFF_0000) | UInt32(count)
+                    if count != 0xFFFF { next.programCounter = base &+ 2 &+ displacement }
+                }
+            } else if mode == 7 && register >= 2 {
+                // FTRAPcc with a word, a long or no operand: vector 7, as TRAPV.
+                var cursor = base &+ 2
+                for _ in 0..<(register == 2 ? 1 : register == 3 ? 2 : 0) {
+                    _ = try memory.readAlignedWord(at: cursor)
+                    cursor &+= 2
+                }
+                next.programCounter = cursor
+                if try next.floatingPointConditionHolds(Int(predicate)) {
+                    try next.enterFormat2Exception(vector: 7, savedPC: cursor, instructionAddress: programCounter, memory: &memory)
+                }
+            } else {
+                // FScc <ea>: the byte becomes all ones when the predicate holds.
+                var cursor = base &+ 2
+                let target = try next.operand(mode: mode, register: register, size: 1,
+                                              cursor: &cursor, opcode: opcode, memory: &memory)
+                let holds = try next.floatingPointConditionHolds(Int(predicate))
+                try next.write(holds ? 0xFF : 0, to: target, size: 1, memory: &memory)
+                next.programCounter = cursor
+            }
         case 0xF280...0xF2FF where opcode & 0x20 == 0:
             // FBcc with a word or long displacement from the extension word's address.
             let displacement: UInt32
@@ -1273,6 +1297,7 @@ public struct MC68040: Equatable, Sendable {
             return opcode & 0xFE00 == 0x6000 || next.programCounter != fallThrough // BRA/BSR always
         case _ where opcode & 0xF0F8 == 0x50C8: return next.programCounter != base &+ 2 // DBcc
         case 0xF280...0xF2FF: return next.programCounter != base &+ (opcode & 0x40 == 0 ? 2 : 4) // FBcc
+        case 0xF248...0xF24F: return next.programCounter != base &+ 4 // FDBcc
         case 0x4E73, 0x4E74, 0x4E75, 0x4E77, 0x007C, 0x027C, 0x0A7C: return true // RTE RTD RTS RTR, xxxI #,SR
         case _ where opcode & 0xFF80 == 0x4E80 || opcode & 0xFFC0 == 0x46C0: return true // JSR/JMP, MOVE to SR
         default: return false
