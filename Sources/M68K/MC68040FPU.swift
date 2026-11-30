@@ -58,13 +58,35 @@ extension MC68040 {
                 else { fpRegisters[fp] = try Self.readExtended(at: address, memory: &memory) }
             }
         } else if word & 0xE000 == 0x6000 {
-            // Extended stores are bit-exact; other destination formats remain explicit stops.
-            guard word & 0x1C7F == 0x0800, mode >= 2,
+            // FMOVE FPn,<ea>. Extended stores are bit-exact; packed decimal remains an explicit stop.
+            let format = Int((word >> 10) & 7)
+            guard [0, 1, 2, 4, 5, 6].contains(format), word & 0x7F == 0, mode != 1,
+                  mode != 0 || [0, 1, 4, 6].contains(format),
                   mode != 7 || register <= 1 else { throw invalid }
-            guard case .memory(let address) = try operand(mode: mode, register: register, size: 12,
-                                                          cursor: &cursor, opcode: opcode, memory: &memory) else { throw invalid }
+            let size = [4, 4, 12, 0, 2, 8, 1][format]
+            let ea = try operand(mode: mode, register: register, size: size,
+                                 cursor: &cursor, opcode: opcode, memory: &memory)
             let value = fpRegisters[Int((word >> 7) & 7)]
-            try Self.writeExtended(value, at: address, memory: &memory)
+            if format == 2 {
+                guard case .memory(let address) = ea else { throw invalid }
+                try Self.writeExtended(value, at: address, memory: &memory)
+            } else {
+                guard #available(macOS 15.0, *) else { throw FPUError.arithmeticRequiresMacOS15 }
+                let rounding = Int((floatingPointControl >> 4) & 3)
+                var flags: UInt32 = 0
+                let bits = format == 1 || format == 5
+                    ? value.binaryBits(double: format == 5, mode: rounding, flags: &flags)
+                    : UInt64(value.integerBits(size * 8, mode: rounding, flags: &flags))
+                if flags & floatingPointControl & 0xFF00 != 0 { throw FPUError.enabledException(flags) }
+                if format == 5 {
+                    guard case .memory(let address) = ea else { throw invalid }
+                    try Self.writeOperandLong(UInt32(bits >> 32), at: address, memory: &memory)
+                    try Self.writeOperandLong(UInt32(truncatingIfNeeded: bits), at: address &+ 4, memory: &memory)
+                } else {
+                    try write(UInt32(truncatingIfNeeded: bits), to: ea, size: size, memory: &memory)
+                }
+                floatingPointStatus = (floatingPointStatus & 0x0FFF_00F8) | flags
+            }
             floatingPointInstructionAddress = instructionAddress
         } else if word & 0xA000 == 0 {
             guard #available(macOS 15.0, *) else { throw FPUError.arithmeticRequiresMacOS15 }
@@ -79,7 +101,7 @@ extension MC68040 {
             case 0x62, 0x66: operation = 0x22; precision = encodedOperation == 0x62 ? 24 : 53
             case 0x63, 0x67: operation = 0x23; precision = encodedOperation == 0x63 ? 24 : 53
             case 0x68, 0x6C: operation = 0x28; precision = encodedOperation == 0x68 ? 24 : 53
-            case 0, 0x18, 0x1A, 0x20, 0x22, 0x23, 0x28, 0x38, 0x3A:
+            case 0, 0x01, 0x03, 0x18, 0x1A, 0x20, 0x22, 0x23, 0x28, 0x38, 0x3A:
                 operation = encodedOperation
                 switch (floatingPointControl >> 6) & 3 {
                 case 0: precision = 64
@@ -130,11 +152,15 @@ extension MC68040 {
             let condition: UInt32
             if operation == 0x38 {
                 result = nil
-                condition = try FPRegister.compare(fpRegisters[destination], source, flags: &flags)
+                condition = FPRegister.compare(fpRegisters[destination], source, flags: &flags)
             } else if operation == 0x3A {
-                try source.checkedNormal()
                 result = nil
                 condition = source.quieted(flags: &flags).conditionCodes
+            } else if operation == 0x01 || operation == 0x03 {
+                // FINT rounds in the FPCR mode, FINTRZ toward zero.
+                result = FPRegister.integral(source, mode: operation == 0x03 ? 1 : Int((floatingPointControl >> 4) & 3),
+                                             flags: &flags)
+                condition = result!.conditionCodes
             } else {
                 result = try FPRegister.calculate(operation, source: source,
                     destination: fpRegisters[destination], precision: precision,
@@ -151,6 +177,36 @@ extension MC68040 {
         }
         floatingPointNull = false
         programCounter = cursor
+    }
+
+    /// FPU conditional predicate 0–31 on the FPSR condition codes; truth table as MAME
+    /// m68kfpu.cpp test_condition. Predicates 16–31 signal BSUN when the codes are unordered.
+    @usableFromInline mutating func floatingPointConditionHolds(_ predicate: Int) throws -> Bool {
+        let n = floatingPointStatus & 0x0800_0000 != 0, z = floatingPointStatus & 0x0400_0000 != 0
+        let nan = floatingPointStatus & 0x0100_0000 != 0
+        if predicate & 0x10 != 0 && nan {
+            // As for arithmetic: an enabled trap needs a pending-operation frame, so stop.
+            if floatingPointControl & 0x8000 != 0 { throw FPUError.enabledException(0x8080) }
+            floatingPointStatus |= 0x8080 // BSUN and accrued IOP
+        }
+        switch predicate & 0x0F {
+        case 0x0: return false
+        case 0x1: return z
+        case 0x2: return !(nan || z || n)
+        case 0x3: return z || !(nan || n)
+        case 0x4: return n && !(nan || z)
+        case 0x5: return z || (n && !nan)
+        case 0x6: return !(nan || z)
+        case 0x7: return !nan
+        case 0x8: return nan
+        case 0x9: return nan || z
+        case 0xA: return nan || !(n || z)
+        case 0xB: return nan || z || !n
+        case 0xC: return nan || (n && !z)
+        case 0xD: return nan || z || n
+        case 0xE: return !z
+        default: return true
+        }
     }
 
     static func readExtended<Bus: M68KBus>(at address: UInt32, memory: inout Bus) throws -> FPRegister {

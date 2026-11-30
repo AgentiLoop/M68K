@@ -75,7 +75,10 @@ and `interrupt` shape; `step` returns no clock count. It covers the integer
 instruction set including 68020+ addressing, bit fields, MOVEC, MOVE16,
 CINV/CPUSH, trace exceptions, the MMU (transparent translation registers,
 4/8 KB page tables, PTEST, PFLUSH) with access-error format $7 frames, and an
-FPU subset (FMOVE, arithmetic, compare, FSAVE/FRESTORE idle/null frames).
+FPU subset (FMOVE in the integer, single, double and extended formats, arithmetic,
+FINT/FINTRZ, compare, FBcc, FSAVE/FRESTORE idle/null frames). Denormalized and
+unnormalized operands and underflowing results are computed in the core rather than
+trapped to software.
 A bus reports /TEA by throwing an error conforming to `M68KAccessFault`.
 See the doc comments in `Sources/M68K/MC68040*.swift` for exact limits.
 

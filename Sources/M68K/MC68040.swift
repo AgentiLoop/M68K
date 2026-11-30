@@ -389,6 +389,19 @@ public struct MC68040: Equatable, Sendable {
             next[address: 7] = self[address: 7] &+ 4
         case 0xF200...0xF23F:
             try next.floatingPointInstruction(opcode, instructionAddress: programCounter, memory: &memory)
+        case 0xF280...0xF2FF where opcode & 0x20 == 0:
+            // FBcc with a word or long displacement from the extension word's address.
+            let displacement: UInt32
+            if opcode & 0x40 == 0 {
+                displacement = UInt32(bitPattern: Int32(Int16(bitPattern: try memory.readAlignedWord(at: base))))
+                next.programCounter = base &+ 2
+            } else {
+                let high = try memory.readAlignedWord(at: base)
+                let low = try memory.readAlignedWord(at: base &+ 2)
+                displacement = UInt32(high) << 16 | UInt32(low)
+                next.programCounter = base &+ 4
+            }
+            if try next.floatingPointConditionHolds(Int(opcode & 0x1F)) { next.programCounter = base &+ displacement }
         case 0xF300...0xF37F:
             // MC68040UM 9.7.1: four-byte null/idle frames, supervisor only.
             let restore = opcode & 0x40 != 0
@@ -1240,6 +1253,7 @@ public struct MC68040: Equatable, Sendable {
             let fallThrough = base &+ (short == 0 ? 2 : short == 0xFF ? 4 : 0)
             return opcode & 0xFE00 == 0x6000 || next.programCounter != fallThrough // BRA/BSR always
         case _ where opcode & 0xF0F8 == 0x50C8: return next.programCounter != base &+ 2 // DBcc
+        case 0xF280...0xF2FF: return next.programCounter != base &+ (opcode & 0x40 == 0 ? 2 : 4) // FBcc
         case 0x4E73, 0x4E74, 0x4E75, 0x4E77, 0x007C, 0x027C, 0x0A7C: return true // RTE RTD RTS RTR, xxxI #,SR
         case _ where opcode & 0xFF80 == 0x4E80 || opcode & 0xFFC0 == 0x46C0: return true // JSR/JMP, MOVE to SR
         default: return false
