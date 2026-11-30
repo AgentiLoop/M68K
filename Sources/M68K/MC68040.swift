@@ -399,6 +399,17 @@ public struct MC68040: Equatable, Sendable {
             next[address: 7] = self[address: 7] &+ 4
         case 0xF200...0xF23F:
             try next.floatingPointInstruction(opcode, instructionAddress: programCounter, memory: &memory)
+        case 0xF240...0xF27F where opcode & 0x38 != 0x08 && (opcode & 0x38 != 0x38 || opcode & 7 <= 1):
+            // FScc <ea>: the byte becomes all ones when the extension word's predicate holds.
+            // FDBcc (mode 1) and FTRAPcc (mode 7, registers 2–4) remain explicit stops.
+            let predicate = try memory.readAlignedWord(at: base)
+            guard predicate & 0xFFE0 == 0 else { throw CPUError.unsupportedInstruction(opcode: opcode, address: programCounter) }
+            var cursor = base &+ 2
+            let target = try next.operand(mode: Int((opcode >> 3) & 7), register: Int(opcode & 7), size: 1,
+                                          cursor: &cursor, opcode: opcode, memory: &memory)
+            let holds = try next.floatingPointConditionHolds(Int(predicate))
+            try next.write(holds ? 0xFF : 0, to: target, size: 1, memory: &memory)
+            next.programCounter = cursor
         case 0xF280...0xF2FF where opcode & 0x20 == 0:
             // FBcc with a word or long displacement from the extension word's address.
             let displacement: UInt32

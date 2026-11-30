@@ -233,6 +233,138 @@ extension MC68040.FPRegister {
         if value.significand >> 63 == 0 { return sign | fraction }
         return sign | UInt64(value.biasedExponent - 16383 + bias) << fractionBits | (fraction & ((1 << fractionBits) - 1))
     }
+    /// FMOVECR constants, from the tables Motorola's FPSP uses for the 68040 (smovecr.sa):
+    /// biased exponent, significand rounded toward zero, and whether the constant is exact
+    /// (0) or its discarded part lies below (1) or above (2) half a unit in the last place.
+    /// Offsets without an entry give +0.0. The FPSP tables treat log10(e) as exact.
+    static let romConstants: [Int: (UInt16, UInt64, Int)] = [
+        0x00: (0x4000, 0xC90F_DAA2_2168_C234, 2), // pi
+        0x0B: (0x3FFD, 0x9A20_9A84_FBCF_F798, 1), // log10(2)
+        0x0C: (0x4000, 0xADF8_5458_A2BB_4A9A, 1), // e
+        0x0D: (0x3FFF, 0xB8AA_3B29_5C17_F0BB, 2), // log2(e)
+        0x0E: (0x3FFD, 0xDE5B_D8A9_3728_7195, 0), // log10(e)
+        0x30: (0x3FFE, 0xB172_17F7_D1CF_79AB, 2), // ln(2)
+        0x31: (0x4000, 0x935D_8DDD_AAA8_AC16, 2), // ln(10)
+        0x32: (0x3FFF, 0x8000_0000_0000_0000, 0), // 1
+        0x33: (0x4002, 0xA000_0000_0000_0000, 0), // 10
+        0x34: (0x4005, 0xC800_0000_0000_0000, 0), // 10^2
+        0x35: (0x400C, 0x9C40_0000_0000_0000, 0), // 10^4
+        0x36: (0x4019, 0xBEBC_2000_0000_0000, 0), // 10^8
+        0x37: (0x4034, 0x8E1B_C9BF_0400_0000, 0), // 10^16
+        0x38: (0x4069, 0x9DC5_ADA8_2B70_B59D, 2), // 10^32
+        0x39: (0x40D3, 0xC278_1F49_FFCF_A6D5, 1), // 10^64
+        0x3A: (0x41A8, 0x93BA_47C9_80E9_8CDF, 2), // 10^128
+        0x3B: (0x4351, 0xAA7E_EBFB_9DF9_DE8D, 2), // 10^256
+        0x3C: (0x46A3, 0xE319_A0AE_A60E_91C6, 2), // 10^512
+        0x3D: (0x4D48, 0xC976_7586_8175_0C17, 1), // 10^1024
+        0x3E: (0x5A92, 0x9E8B_3B5D_C53D_5DE5, 1), // 10^2048
+        0x3F: (0x7525, 0xC460_5202_8A20_979A, 2), // 10^4096
+    ]
+
+    @available(macOS 15.0, *)
+    static func romConstant(_ offset: Int, precision: Int, mode: Int, flags: inout UInt32) -> Self {
+        guard let (exponent, significand, rest) = romConstants[offset] else { return .zero(false) }
+        // Guard and sticky bits stand in for the digits beyond the 64 stored.
+        return rounded(sign: false, exponent: Int(exponent) - 16383,
+                       significand: UInt128(significand) << 3 | UInt128(rest == 2 ? 5 : rest),
+                       precision: precision, mode: mode, flags: &flags)
+    }
+
+    /// FSQRT ($04), FGETEXP ($1E), FGETMAN ($1F), and FLOG2 ($16) for the operands that
+    /// need no series: zero gives minus infinity with DZ, plus infinity itself. FLOG2 of
+    /// any other number, like the other transcendental functions, remains an explicit stop.
+    @available(macOS 15.0, *)
+    static func function(_ operation: Int, _ source: Self, precision: Int, mode: Int, flags: inout UInt32) throws -> Self {
+        if source.isNaN { return source.quieted(flags: &flags) }
+        func invalid() -> Self { flags |= 0x2080; return .init() }
+        let (exponent, significand) = source.normalized
+        switch operation {
+        case 0x1E:
+            if source.isInfinite { return invalid() }
+            return source.isZero ? .zero(source.negative) : .integer(Int32(exponent))
+        case 0x1F:
+            if source.isInfinite { return invalid() }
+            if source.isZero { return .zero(source.negative) }
+            return .init(exponent: 0x3FFF | (source.negative ? 0x8000 : 0), significand: significand)
+        case 0x16:
+            if source.isZero { flags |= 0x0410; return .infinity(true) }
+            if source.negative { return invalid() }
+            if source.isInfinite { return source }
+            throw MC68040.FPUError.unsupportedArithmetic(operation)
+        default:
+            if source.isZero { return .zero(source.negative) }
+            if source.negative { return invalid() }
+            if source.isInfinite { return source }
+            // The value is radicand * 2^scale with scale even. Two radicand bits per step,
+            // 33 pairs of them and then 36 pairs of zeros, give a 68- or 69-bit root.
+            var radicand = UInt128(significand), scale = exponent - 63
+            if scale & 1 != 0 { radicand <<= 1; scale -= 1 }
+            var root: UInt128 = 0, remainder: UInt128 = 0
+            for pair in stride(from: 32, through: -36, by: -1) {
+                remainder = remainder << 2 | (pair >= 0 ? (radicand >> UInt128(pair * 2)) & 3 : 0)
+                let trial = root << 2 | 1
+                root <<= 1
+                if remainder >= trial { remainder -= trial; root |= 1 }
+            }
+            return rounded(sign: false, exponent: scale / 2 + 30, significand: root | (remainder != 0 ? 1 : 0),
+                           precision: precision, mode: mode, flags: &flags)
+        }
+    }
+
+    /// FMOD ($21), FREM ($25) and FSCALE ($26); `quotient` is set for the first two.
+    /// FSCALE adds the truncated source to the destination's exponent, as FPSP scale.sa:
+    /// the significand is rounded only when the result overflows or underflows.
+    /// FMOD/FREM subtract and shift as FPSP srem_mod.sa, so the remainder is exact before
+    /// it is rounded to the FPCR precision.
+    @available(macOS 15.0, *)
+    static func remainderOrScale(_ operation: Int, source: Self, destination: Self, precision: Int, mode: Int,
+                                 flags: inout UInt32, quotient: inout UInt32?) -> Self {
+        if source.isNaN || destination.isNaN {
+            let s = source.quieted(flags: &flags), d = destination.quieted(flags: &flags)
+            return destination.isNaN ? d : s
+        }
+        func invalid() -> Self { flags |= 0x2080; return .init() }
+        let (se, sm) = source.normalized, (de, dm) = destination.normalized
+        let sign: UInt16 = destination.negative ? 0x8000 : 0
+        if operation == 0x26 {
+            if source.isInfinite { return invalid() }
+            if destination.isZero || destination.isInfinite || source.isZero || se < 0 { return destination }
+            // A source of 2^14 or more always overflows or underflows.
+            let shift = se >= 14 ? 1 << 20 : Int(sm >> UInt64(63 - se))
+            let exponent = de + (source.negative ? -shift : shift)
+            if (-16383...16383).contains(exponent) { return .init(exponent: UInt16(exponent + 16383) | sign, significand: dm) }
+            return rounded(sign: destination.negative, exponent: exponent, significand: UInt128(dm) << 3,
+                           precision: precision, mode: mode, flags: &flags)
+        }
+        if destination.isInfinite || source.isZero { return invalid() }
+        let quotientSign: UInt32 = destination.negative != source.negative ? 0x80 : 0
+        quotient = quotientSign
+        if destination.isZero || source.isInfinite { return destination }
+        // The remainder is `r` units of 2^(scale - 63); the divisor is `divisor` of the same units.
+        var r = UInt128(dm), divisor = UInt128(sm), scale = se, count: UInt64 = 0
+        if de >= se {
+            for step in stride(from: de - se, through: 0, by: -1) {
+                if r >= divisor { r -= divisor; count |= 1 }
+                if step > 0 { r <<= 1; count <<= 1 }
+            }
+        } else {
+            scale = de
+            // Below half the divisor whenever the exponents differ by two or more.
+            divisor = de == se - 1 ? divisor << 1 : .max
+        }
+        var negative = destination.negative
+        if operation == 0x25, divisor != .max, r << 1 > divisor || (r << 1 == divisor && count & 1 != 0) {
+            // Round the quotient to nearest (even on a tie): the remainder changes sign.
+            r = divisor - r
+            count &+= 1
+            negative.toggle()
+        }
+        quotient = quotientSign | UInt32(count & 0x7F)
+        if r == 0 { return .zero(destination.negative) }
+        return rounded(sign: negative, exponent: scale, significand: r << 3, precision: precision, mode: mode, flags: &flags)
+    }
+
+
 
     static func compare(_ destination: Self, _ source: Self, flags: inout UInt32) -> UInt32 {
         if source.isNaN || destination.isNaN {

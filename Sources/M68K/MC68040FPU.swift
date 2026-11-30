@@ -88,6 +88,17 @@ extension MC68040 {
                 floatingPointStatus = (floatingPointStatus & 0x0FFF_00F8) | flags
             }
             floatingPointInstructionAddress = instructionAddress
+        } else if word & 0xFC00 == 0x5C00 {
+            // FMOVECR #offset,FPn: a constant from the on-chip ROM table.
+            guard #available(macOS 15.0, *) else { throw FPUError.arithmeticRequiresMacOS15 }
+            guard opcode & 0x3F == 0, (floatingPointControl >> 6) & 3 != 3 else { throw invalid }
+            var flags: UInt32 = 0
+            let result = FPRegister.romConstant(Int(word & 0x7F), precision: [64, 24, 53][Int((floatingPointControl >> 6) & 3)],
+                                                mode: Int((floatingPointControl >> 4) & 3), flags: &flags)
+            if flags & floatingPointControl & 0xFF00 != 0 { throw FPUError.enabledException(flags) }
+            floatingPointStatus = (floatingPointStatus & 0x00FF_00F8) | result.conditionCodes | flags
+            floatingPointInstructionAddress = instructionAddress
+            fpRegisters[Int((word >> 7) & 7)] = result
         } else if word & 0xA000 == 0 {
             guard #available(macOS 15.0, *) else { throw FPUError.arithmeticRequiresMacOS15 }
             let encodedOperation = Int(word & 0x7F)
@@ -95,13 +106,14 @@ extension MC68040 {
             let precision: Int
             switch encodedOperation {
             case 0x40, 0x44: operation = 0; precision = encodedOperation == 0x40 ? 24 : 53
+            case 0x41, 0x45: operation = 0x04; precision = encodedOperation == 0x41 ? 24 : 53
             case 0x58, 0x5C: operation = 0x18; precision = encodedOperation == 0x58 ? 24 : 53
             case 0x5A, 0x5E: operation = 0x1A; precision = encodedOperation == 0x5A ? 24 : 53
             case 0x60, 0x64: operation = 0x20; precision = encodedOperation == 0x60 ? 24 : 53
             case 0x62, 0x66: operation = 0x22; precision = encodedOperation == 0x62 ? 24 : 53
             case 0x63, 0x67: operation = 0x23; precision = encodedOperation == 0x63 ? 24 : 53
             case 0x68, 0x6C: operation = 0x28; precision = encodedOperation == 0x68 ? 24 : 53
-            case 0, 0x01, 0x03, 0x18, 0x1A, 0x20, 0x22, 0x23, 0x28, 0x38, 0x3A:
+            case 0, 0x01, 0x03, 0x04, 0x16, 0x18, 0x1A, 0x1E, 0x1F, 0x20, 0x21, 0x22, 0x23, 0x25, 0x26, 0x28, 0x38, 0x3A:
                 operation = encodedOperation
                 switch (floatingPointControl >> 6) & 3 {
                 case 0: precision = 64
@@ -161,6 +173,20 @@ extension MC68040 {
                 result = FPRegister.integral(source, mode: operation == 0x03 ? 1 : Int((floatingPointControl >> 4) & 3),
                                              flags: &flags)
                 condition = result!.conditionCodes
+            } else if [0x04, 0x16, 0x1E, 0x1F].contains(operation) {
+                result = try FPRegister.function(operation, source, precision: precision,
+                                                 mode: Int((floatingPointControl >> 4) & 3), flags: &flags)
+                condition = result!.conditionCodes
+            } else if [0x21, 0x25, 0x26].contains(operation) {
+                var quotient: UInt32?
+                result = FPRegister.remainderOrScale(operation, source: source, destination: fpRegisters[destination],
+                                                     precision: precision, mode: Int((floatingPointControl >> 4) & 3),
+                                                     flags: &flags, quotient: &quotient)
+                condition = result!.conditionCodes
+                // FMOD/FREM also report the quotient's sign and low seven bits in the FPSR.
+                if let quotient, flags & floatingPointControl & 0xFF00 == 0 {
+                    floatingPointStatus = (floatingPointStatus & 0xFF00_FFFF) | quotient << 16
+                }
             } else {
                 result = try FPRegister.calculate(operation, source: source,
                     destination: fpRegisters[destination], precision: precision,
