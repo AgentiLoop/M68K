@@ -1448,7 +1448,7 @@ public struct MC68040: Equatable, Sendable {
 
     /// Decodes an effective address (M68000PRM 2.2), applying (An)+/-(An) updates to self.
     /// Extension words are read from `cursor`. Legality is checked by the caller.
-    @inlinable mutating func operand<Bus: M68KBus>(mode: Int, register: Int, size: Int, cursor: inout UInt32,
+    @inlinable @inline(__always) mutating func operand<Bus: M68KBus>(mode: Int, register: Int, size: Int, cursor: inout UInt32,
                                                   opcode: UInt16, memory: inout Bus) throws -> Operand {
         let step = UInt32(size == 1 && register == 7 ? 2 : size)
         switch mode {
@@ -1556,7 +1556,7 @@ public struct MC68040: Equatable, Sendable {
         }
     }
 
-    @inlinable mutating func write<Bus: M68KBus>(_ value: UInt32, to operand: Operand, size: Int, memory: inout Bus) throws {
+    @inlinable @inline(__always) mutating func write<Bus: M68KBus>(_ value: UInt32, to operand: Operand, size: Int, memory: inout Bus) throws {
         let mask: UInt32 = size == 1 ? 0xFF : size == 2 ? 0xFFFF : .max
         switch operand {
         case .data(let register): self[data: register] = (self[data: register] & ~mask) | (value & mask)
