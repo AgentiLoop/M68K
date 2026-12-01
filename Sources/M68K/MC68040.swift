@@ -75,6 +75,7 @@ public struct MC68040: Equatable, Sendable {
     /// Host-side page translation cache (no ATC timing/capacity semantics), held unretained
     /// so that the per-instruction copies of this value need no reference counting.
     @usableFromInline var translationCache = MC68040TranslationCache.Handle()
+    @usableFromInline var decoder = Decoder.shared
     /// Set by STOP; cleared when an interrupt is accepted.
     @usableFromInline var stopped = false
     /// Per-instruction bookkeeping for tracing: the vector of an exception the instruction
@@ -230,6 +231,59 @@ public struct MC68040: Equatable, Sendable {
         }
     }
 
+    /// Executes up to `count` instructions as `step` would, with one translation context
+    /// for the run instead of one per instruction. `executed` receives the number done,
+    /// also when an error is thrown. Returns early, after at least one instruction, when
+    /// the interrupt mask or privilege level changed or the bus reports `needsAttention`,
+    /// so that a machine which presents interrupts and advances devices between calls
+    /// behaves exactly as if it had done so after every instruction. While stopped, the
+    /// whole count passes at once.
+    @inlinable public mutating func run<Bus: M68KBus>(memory: inout Bus, instructions count: Int, executed: inout Int) throws {
+        executed = 0
+        while executed < count {
+            if stopped && !tracePending {
+                executed = count
+                return
+            }
+            var instructionAddress = programCounter
+            var interrupted = false
+            do {
+                try translated(memory: &memory, supervisor: status & 0x2000 != 0) { cpu, bus in
+                    let context = cpu.status & 0x2700
+                    let epoch = bus.cache.epoch
+                    while true {
+                        instructionAddress = cpu.programCounter
+                        try cpu.execute(memory: &bus)
+                        cpu.instructionException = 0
+                        if cpu.tracePending {
+                            cpu.tracePending = false
+                            cpu.stopped = false
+                            try cpu.enterFormat2Exception(vector: 9, savedPC: cpu.programCounter,
+                                                          instructionAddress: instructionAddress, memory: &bus)
+                            cpu.instructionException = 0
+                        }
+                        executed += 1
+                        if cpu.status & 0x2700 != context || cpu.stopped || bus.needsAttention {
+                            interrupted = true
+                            return
+                        }
+                        // A changed translation register only needs a new context.
+                        if executed == count || bus.cache.epoch != epoch { return }
+                    }
+                }
+            } catch let fault as M68KAccessFault {
+                try takeAccessFault(address: fault.faultAddress, write: fault.faultIsWrite, pc: instructionAddress, memory: &memory)
+                executed += 1
+                return
+            } catch let fault as MC68040TranslationFault {
+                try takeAccessFault(address: fault.address, write: fault.isWrite, pc: instructionAddress, memory: &memory)
+                executed += 1
+                return
+            }
+            if interrupted { return }
+        }
+    }
+
     @inlinable mutating func translated<Bus: M68KBus>(memory: inout Bus, supervisor: Bool,
                                                      _ body: (inout MC68040, inout MC68040TranslatingBus<Bus>) throws -> Void) throws {
         try withUnsafeMutablePointer(to: &memory) { pointer in
@@ -278,6 +332,72 @@ public struct MC68040: Equatable, Sendable {
         return accepted
     }
 
+    /// The instruction group of an opcode: the index of the first pattern below that matches,
+    /// which is the `case` that executes it in `executeInstruction`.
+    @usableFromInline static func decodeClass(_ opcode: UInt16) -> UInt8 {
+        switch opcode {
+        case 0x1000...0x3FFF: return 0
+        case _ where opcode & 0xF0F8 == 0x50C8: return 1
+        case _ where opcode & 0xF000 == 0x5000: return 2
+        case _ where opcode & 0xF100 == 0x7000: return 3
+        case 0x6000...0x6FFF: return 4
+        case 0x4E75: return 5
+        case 0xF200...0xF23F: return 6
+        case 0xF240...0xF27F where opcode & 0x3F <= 0x3C: return 7
+        case 0xF280...0xF2FF where opcode & 0x20 == 0: return 8
+        case 0xF300...0xF37F: return 9
+        case 0x4E71: return 10
+        case 0xF548...0xF54F, 0xF568...0xF56F: return 11
+        case 0xF500...0xF51F: return 12
+        case _ where opcode & 0xF138 == 0x0108: return 13
+        case 0xF600...0xF627: return 14
+        case 0x4AFC: return 15
+        case 0xA000...0xAFFF: return 16
+        case 0x4E72: return 17
+        case 0x4E74: return 18
+        case 0x4E76: return 19
+        case 0x4E77: return 20
+        case _ where (opcode & 0xFFC0 == 0x40C0 || opcode & 0xFFC0 == 0x42C0
+            || opcode & 0xFFC0 == 0x44C0 || opcode & 0xFFC0 == 0x4AC0 || opcode & 0xFFC0 == 0x4800)
+            && opcode & 0x0038 != 0x0008: return 21
+        case _ where (opcode & 0xF1C0 == 0x4180 || opcode & 0xF1C0 == 0x4100) && opcode & 0x0038 != 0x0008: return 22
+        case _ where opcode & 0xF1F8 == 0xC140 || opcode & 0xF1F8 == 0xC148 || opcode & 0xF1F8 == 0xC188: return 23
+        case _ where (opcode & 0xF130 == 0xD100 || opcode & 0xF130 == 0x9100 || opcode & 0xF138 == 0xB108)
+            && opcode & 0x00C0 != 0x00C0: return 24
+        case _ where opcode & 0xF1F0 == 0xC100 || opcode & 0xF1F0 == 0x8100: return 25
+        case _ where opcode & 0xFFC0 == 0x4EC0 || opcode & 0xFFC0 == 0x4E80 || (opcode & 0xF1C0 == 0x41C0 && opcode & 0x0038 != 0): return 26
+        case _ where opcode & 0xFFC0 == 0x46C0: return 27
+        case 0x4E40...0x4E4F: return 28
+        case 0x4E60...0x4E6F, 0x4E70, 0x4E73: return 29
+        case 0x4E7A, 0x4E7B: return 30
+        case _ where opcode & 0xFF00 == 0xF400 && opcode & 0x0018 != 0: return 31
+        case _ where opcode & 0xB0C0 == 0x80C0 || opcode & 0xFF80 == 0x4C00: return 32
+        case _ where opcode & 0xF000 == 0x8000 || opcode & 0xF000 == 0x9000
+            || opcode & 0xF000 == 0xB000 || opcode & 0xF000 == 0xC000 || opcode & 0xF000 == 0xD000: return 33
+        case _ where (opcode & 0xFF00 == 0x0800 || opcode & 0xF100 == 0x0100) && opcode & 0x0038 != 0x0008: return 34
+        case _ where (opcode & 0xFF00 == 0x0000 || opcode & 0xFF00 == 0x0200
+            || opcode & 0xFF00 == 0x0400 || opcode & 0xFF00 == 0x0600
+            || opcode & 0xFF00 == 0x0A00 || opcode & 0xFF00 == 0x0C00)
+            && opcode & 0x00C0 != 0x00C0: return 35
+        case _ where opcode & 0xF000 == 0x4000: return 36
+        case _ where opcode & 0xF8C0 == 0xE8C0: return 37
+        case _ where opcode & 0xF000 == 0xE000: return 38
+        default: return 39
+        }
+    }
+
+    /// `decodeClass` for all 65,536 opcodes, built once and shared by every CPU value.
+    @usableFromInline struct Decoder: Equatable, @unchecked Sendable {
+        @usableFromInline let table: UnsafePointer<UInt8>
+        @usableFromInline static let shared = Decoder()
+        init() {
+            let storage = UnsafeMutablePointer<UInt8>.allocate(capacity: 65_536)
+            for opcode in 0...UInt16.max { storage[Int(opcode)] = MC68040.decodeClass(opcode) }
+            table = UnsafePointer(storage)
+        }
+        @inlinable static func == (lhs: Decoder, rhs: Decoder) -> Bool { true }
+    }
+
     /// Runs the instruction on this value in place. `previous`, the one copy made per
     /// instruction, serves the reads of pre-instruction state and restores it on a throw.
     @inlinable mutating func execute<Bus: M68KBus>(memory: inout Bus) throws {
@@ -293,10 +413,12 @@ public struct MC68040: Equatable, Sendable {
         let base = programCounter &+ 2
         next.programCounter = base
         next.instructionException = 0
-        switch opcode {
+        // One table load and an indexed jump: `decodeClass` holds the patterns, in the order
+        // that decides between overlapping ones.
+        switch decoder.table[Int(opcode)] {
         // Most frequent instructions first: guarded cases are tested in order, and none of
         // the cases below matches these opcodes, so the order does not change decoding.
-        case 0x1000...0x3FFF:
+        case 0:
             // MOVE / MOVEA, all addressing modes incl. 68020+ indexing (M68000PRM 4-116–4-120).
             let size = opcode >> 12 == 1 ? 1 : opcode >> 12 == 3 ? 2 : 4
             let sourceMode = Int((opcode >> 3) & 7), sourceRegister = Int(opcode & 7)
@@ -322,7 +444,7 @@ public struct MC68040: Equatable, Sendable {
                 if value & (UInt32(1) << UInt32(size * 8 - 1)) != 0 { next.status |= 8 }
             }
             next.programCounter = cursor
-        case _ where opcode & 0xF0F8 == 0x50C8:
+        case 1:
             // DBcc Dn,<label>: low word counts down to -1 (M68000PRM).
             let displacement = Self.signExtend(try memory.readAlignedWord(at: base))
             next.programCounter = base &+ 2
@@ -332,7 +454,7 @@ public struct MC68040: Equatable, Sendable {
                 next[data: register] = (self[data: register] & 0xFFFF_0000) | UInt32(count)
                 if count != 0xFFFF { next.programCounter = base &+ displacement }
             }
-        case _ where opcode & 0xF000 == 0x5000:
+        case 2:
             // ADDQ/SUBQ and Scc (M68000PRM); TRAPcc remains unsupported.
             let mode = Int((opcode >> 3) & 7), register = Int(opcode & 7)
             let scc = opcode & 0x00C0 == 0x00C0
@@ -365,13 +487,13 @@ public struct MC68040: Equatable, Sendable {
                 }
             }
             next.programCounter = cursor
-        case _ where opcode & 0xF100 == 0x7000:
+        case 3:
             let value = UInt32(bitPattern: Int32(Int8(bitPattern: UInt8(truncatingIfNeeded: opcode))))
             next[data: Int((opcode >> 9) & 7)] = value
             next.status &= 0xFFF0
             if value == 0 { next.status |= 4 }
             if value & 0x8000_0000 != 0 { next.status |= 8 }
-        case 0x6000...0x6FFF:
+        case 4:
             let short = UInt8(truncatingIfNeeded: opcode)
             let displacement: UInt32
             if short == 0 {
@@ -394,12 +516,12 @@ public struct MC68040: Equatable, Sendable {
             if condition <= 1 || conditionHolds(condition) {
                 next.programCounter = base &+ displacement
             }
-        case 0x4E75: // RTS; data operands need not be aligned.
+        case 5: // RTS; data operands need not be aligned.
             next.programCounter = try Self.readOperandLong(at: self[address: 7], memory: &memory)
             next[address: 7] = self[address: 7] &+ 4
-        case 0xF200...0xF23F:
+        case 6:
             try next.floatingPointInstruction(opcode, instructionAddress: programCounter, memory: &memory)
-        case 0xF240...0xF27F where opcode & 0x3F <= 0x3C:
+        case 7:
             // FScc, FDBcc and FTRAPcc share an extension word holding the predicate.
             let predicate = try memory.readAlignedWord(at: base)
             guard predicate & 0xFFE0 == 0 else { throw CPUError.unsupportedInstruction(opcode: opcode, address: programCounter) }
@@ -434,7 +556,7 @@ public struct MC68040: Equatable, Sendable {
                 try next.write(holds ? 0xFF : 0, to: target, size: 1, memory: &memory)
                 next.programCounter = cursor
             }
-        case 0xF280...0xF2FF where opcode & 0x20 == 0:
+        case 8:
             // FBcc with a word or long displacement from the extension word's address.
             let displacement: UInt32
             if opcode & 0x40 == 0 {
@@ -447,7 +569,7 @@ public struct MC68040: Equatable, Sendable {
                 next.programCounter = base &+ 4
             }
             if try next.floatingPointConditionHolds(Int(opcode & 0x1F)) { next.programCounter = base &+ displacement }
-        case 0xF300...0xF37F:
+        case 9:
             // MC68040UM 9.7.1: four-byte null/idle frames, supervisor only.
             let restore = opcode & 0x40 != 0
             let mode = Int((opcode >> 3) & 7), register = Int(opcode & 7)
@@ -487,8 +609,8 @@ public struct MC68040: Equatable, Sendable {
                 try Self.writeOperandLong(floatingPointNull ? 0 : 0x4100_0000, at: address, memory: &memory)
             }
             next.programCounter = cursor
-        case 0x4E71: break // NOP
-        case 0xF548...0xF54F, 0xF568...0xF56F:
+        case 10: break // NOP
+        case 11:
             // PTESTW/PTESTR (An) (MC68040UM 3.5): translate using DFC and set MMUSR.
             // Sets R and the physical page on success, B on a fault; T/S/U/M/W detail is minimal.
             if status & 0x2000 == 0 {
@@ -501,7 +623,7 @@ public struct MC68040: Equatable, Sendable {
             var result = memory.ptest(logical, write: write, supervisor: supervisor) ?? ((logical & 0xFFFF_F000) | 1)
             if translationControl & 0x8000 == 0 && result & 2 == 0 { result = (logical & 0xFFFF_F000) | 1 }
             next.mmuStatusRegister = result
-        case 0xF500...0xF51F:
+        case 12:
             // PFLUSHN/PFLUSH/PFLUSHAN/PFLUSHA (MC68040UM 3.4.1): privileged; this core has no
             // architectural ATC; the host translation cache is simply flushed.
             if status & 0x2000 == 0 {
@@ -509,7 +631,7 @@ public struct MC68040: Equatable, Sendable {
             } else {
                 next.translationCache.cache.flush()
             }
-        case _ where opcode & 0xF138 == 0x0108:
+        case 13:
             // MOVEP Dx,(d16,Ay) / (d16,Ay),Dx: alternate bytes, high byte first (M68000PRM 4-133).
             let dx = Int((opcode >> 9) & 7), ay = Int(opcode & 7)
             let opmode = (opcode >> 6) & 7
@@ -526,7 +648,7 @@ public struct MC68040: Equatable, Sendable {
                 for index in 0..<count { value = value << 8 | UInt32(try memory.readByte(at: address &+ UInt32(index * 2))) }
                 next[data: dx] = count == 4 ? value : (self[data: dx] & 0xFFFF_0000) | value
             }
-        case 0xF600...0xF627:
+        case 14:
             // MOVE16 (MC68040UM 9-?; M68000PRM 4-144): 16-byte aligned line copy.
             // Low four address bits are ignored; postincrement adds 16.
             let source: UInt32, destination: UInt32
@@ -553,11 +675,11 @@ public struct MC68040: Equatable, Sendable {
             var line = [UInt32](repeating: 0, count: 4)
             for index in 0..<4 { line[index] = try memory.readLong(at: (source & ~15) &+ UInt32(index * 4)) }
             for index in 0..<4 { try memory.writeLong(line[index], at: (destination & ~15) &+ UInt32(index * 4)) }
-        case 0x4AFC: // ILLEGAL
+        case 15: // ILLEGAL
             try next.enterShortException(vector: 4, savedPC: programCounter, memory: &memory)
-        case 0xA000...0xAFFF: // Line 1010 emulator: Macintosh toolbox traps (vector 10).
+        case 16: // Line 1010 emulator: Macintosh toolbox traps (vector 10).
             try next.enterShortException(vector: 10, savedPC: programCounter, memory: &memory)
-        case 0x4E72: // STOP #imm (privileged)
+        case 17: // STOP #imm (privileged)
             if status & 0x2000 == 0 {
                 try next.enterShortException(vector: 8, savedPC: programCounter, memory: &memory)
                 break
@@ -566,23 +688,21 @@ public struct MC68040: Equatable, Sendable {
             next.programCounter = base &+ 2
             next.statusRegister = value
             next.stopped = true
-        case 0x4E74: // RTD #d16
+        case 18: // RTD #d16
             let displacement = Self.signExtend(try memory.readAlignedWord(at: base))
             next.programCounter = try Self.readOperandLong(at: self[address: 7], memory: &memory)
             next[address: 7] = self[address: 7] &+ 4 &+ displacement
-        case 0x4E76: // TRAPV
+        case 19: // TRAPV
             if status & 2 != 0 {
                 try next.enterFormat2Exception(vector: 7, savedPC: base, instructionAddress: programCounter, memory: &memory)
             }
-        case 0x4E77: // RTR
+        case 20: // RTR
             let stack = self[address: 7]
             let condition = try Self.readOperandWord(at: stack, memory: &memory)
             next.programCounter = try Self.readOperandLong(at: stack &+ 2, memory: &memory)
             next[address: 7] = stack &+ 6
             next.status = (status & 0xFF00) | (condition & 0x1F)
-        case _ where (opcode & 0xFFC0 == 0x40C0 || opcode & 0xFFC0 == 0x42C0
-            || opcode & 0xFFC0 == 0x44C0 || opcode & 0xFFC0 == 0x4AC0 || opcode & 0xFFC0 == 0x4800)
-            && opcode & 0x0038 != 0x0008:
+        case 21:
             // MOVE from SR (privileged), MOVE from/to CCR, TAS and NBCD (M68000PRM).
             let mode = Int((opcode >> 3) & 7), register = Int(opcode & 7)
             let kind = opcode & 0xFFC0
@@ -612,7 +732,7 @@ public struct MC68040: Equatable, Sendable {
                 try next.write(result, to: ea, size: 1, memory: &memory)
             }
             next.programCounter = cursor
-        case _ where (opcode & 0xF1C0 == 0x4180 || opcode & 0xF1C0 == 0x4100) && opcode & 0x0038 != 0x0008:
+        case 22:
             // CHK.W / CHK.L <ea>,Dn: format $2 frame, vector 6 (M68000PRM 4-69).
             let mode = Int((opcode >> 3) & 7), register = Int(opcode & 7)
             guard mode != 7 || register <= 4 else { throw CPUError.unsupportedInstruction(opcode: opcode, address: programCounter) }
@@ -628,7 +748,7 @@ public struct MC68040: Equatable, Sendable {
                 next.status = (next.status & ~8) | (value < 0 ? 8 : 0)
                 try next.enterFormat2Exception(vector: 6, savedPC: cursor, instructionAddress: programCounter, memory: &memory)
             }
-        case _ where opcode & 0xF1F8 == 0xC140 || opcode & 0xF1F8 == 0xC148 || opcode & 0xF1F8 == 0xC188:
+        case 23:
             // EXG Dx,Dy / Ax,Ay / Dx,Ay.
             let x = Int((opcode >> 9) & 7), y = Int(opcode & 7)
             switch opcode & 0x01F8 {
@@ -636,8 +756,7 @@ public struct MC68040: Equatable, Sendable {
             case 0x0148: (next[address: x], next[address: y]) = (self[address: y], self[address: x])
             default: (next[data: x], next[address: y]) = (self[address: y], self[data: x])
             }
-        case _ where (opcode & 0xF130 == 0xD100 || opcode & 0xF130 == 0x9100 || opcode & 0xF138 == 0xB108)
-            && opcode & 0x00C0 != 0x00C0:
+        case 24:
             // ADDX/SUBX Dy,Dx or -(Ay),-(Ax); CMPM (Ay)+,(Ax)+.
             let size = 1 << Int((opcode >> 6) & 3)
             let mask: UInt32 = size == 1 ? 0xFF : size == 2 ? 0xFFFF : .max
@@ -669,7 +788,7 @@ public struct MC68040: Equatable, Sendable {
             if overflow { next.status |= 2 }
             if carry { next.status |= 0x11 }
             try next.write(result, to: destination, size: size, memory: &memory)
-        case _ where opcode & 0xF1F0 == 0xC100 || opcode & 0xF1F0 == 0x8100:
+        case 25:
             // ABCD / SBCD Dy,Dx or -(Ay),-(Ax).
             let x = Int((opcode >> 9) & 7), y = Int(opcode & 7)
             var cursor = base
@@ -680,7 +799,7 @@ public struct MC68040: Equatable, Sendable {
             let d = try next.read(destination, size: 1, memory: &memory)
             let result = next.decimal(d, s, subtract: opcode & 0xF000 == 0x8000)
             try next.write(result, to: destination, size: 1, memory: &memory)
-        case _ where opcode & 0xFFC0 == 0x4EC0 || opcode & 0xFFC0 == 0x4E80 || (opcode & 0xF1C0 == 0x41C0 && opcode & 0x0038 != 0):
+        case 26:
             // Non-indexed control modes (M68000PRM 2.2 and JMP/JSR/LEA).
             // Resolve before changing A7, including JSR (A7) and LEA (A7),A7.
             let mode = (opcode >> 3) & 7
@@ -718,7 +837,7 @@ public struct MC68040: Equatable, Sendable {
                 }
                 next.programCounter = target
             }
-        case _ where opcode & 0xFFC0 == 0x46C0:
+        case 27:
             // MOVE <ea>,SR: non-indexed data modes (M68000PRM 6-19–6-20).
             let mode = (opcode >> 3) & 7
             let register = Int(opcode & 7)
@@ -756,9 +875,9 @@ public struct MC68040: Equatable, Sendable {
             }
             // Commit source A7 updates to its original bank before changing S/M.
             next.statusRegister = value
-        case 0x4E40...0x4E4F:
+        case 28:
             try next.enterShortException(vector: 32 + (opcode & 15), savedPC: base, memory: &memory)
-        case 0x4E60...0x4E6F, 0x4E70, 0x4E73:
+        case 29:
             if status & 0x2000 == 0 {
                 try next.enterShortException(vector: 8, savedPC: programCounter, memory: &memory)
             } else if opcode == 0x4E70 {
@@ -779,7 +898,7 @@ public struct MC68040: Equatable, Sendable {
                 if opcode & 8 == 0 { next.userStackPointer = self[address: register] }
                 else { next[address: register] = userStackPointer }
             }
-        case 0x4E7A, 0x4E7B:
+        case 30:
             // MOVEC subset: CACR, TC, TTRs and the existing stack/vector registers.
             if status & 0x2000 == 0 {
                 try next.enterShortException(vector: 8, savedPC: programCounter, memory: &memory)
@@ -833,7 +952,7 @@ public struct MC68040: Equatable, Sendable {
                 }
             }
             next.programCounter = base &+ 2
-        case _ where opcode & 0xFF00 == 0xF400 && opcode & 0x0018 != 0:
+        case 31:
             // CINV/CPUSH, all cache selections and line/page/all scopes (M68000PRM 6-3–6-9).
             // This functional core has no cached lines or deferred writes: all accesses
             // go directly to the bus, so no data transfer or invalidation is needed.
@@ -841,7 +960,7 @@ public struct MC68040: Equatable, Sendable {
             if status & 0x2000 == 0 {
                 try next.enterShortException(vector: 8, savedPC: programCounter, memory: &memory)
             }
-        case _ where opcode & 0xB0C0 == 0x80C0 || opcode & 0xFF80 == 0x4C00:
+        case 32:
             // MULU/MULS.W, DIVU/DIVS.W and the 32-bit MULx.L/DIVx.L forms (M68000PRM).
             let mode = Int((opcode >> 3) & 7), register = Int(opcode & 7)
             guard mode != 1, mode != 7 || register <= 4 else {
@@ -942,8 +1061,7 @@ public struct MC68040: Equatable, Sendable {
                 }
             }
             next.programCounter = cursor
-        case _ where opcode & 0xF000 == 0x8000 || opcode & 0xF000 == 0x9000
-            || opcode & 0xF000 == 0xB000 || opcode & 0xF000 == 0xC000 || opcode & 0xF000 == 0xD000:
+        case 33:
             // OR/SUB/CMP/EOR/AND/ADD and SUBA/CMPA/ADDA, all addressing modes (M68000PRM).
             // DIV/MUL, ADDX/SUBX, CMPM, ABCD/SBCD, EXG and PACK/UNPK remain unsupported.
             let group = opcode & 0xF000
@@ -1006,7 +1124,7 @@ public struct MC68040: Equatable, Sendable {
                 next[data: dn] = (next[data: dn] & ~mask) | result
             }
             next.programCounter = cursor
-        case _ where (opcode & 0xFF00 == 0x0800 || opcode & 0xF100 == 0x0100) && opcode & 0x0038 != 0x0008:
+        case 34:
             // BTST/BCHG/BCLR/BSET on Dn (bit mod 32) or memory bytes (bit mod 8) (M68000PRM).
             let mode = Int((opcode >> 3) & 7), register = Int(opcode & 7)
             let dynamic = opcode & 0x0100 != 0
@@ -1035,10 +1153,7 @@ public struct MC68040: Equatable, Sendable {
             default: break
             }
             next.programCounter = cursor
-        case _ where (opcode & 0xFF00 == 0x0000 || opcode & 0xFF00 == 0x0200
-            || opcode & 0xFF00 == 0x0400 || opcode & 0xFF00 == 0x0600
-            || opcode & 0xFF00 == 0x0A00 || opcode & 0xFF00 == 0x0C00)
-            && opcode & 0x00C0 != 0x00C0:
+        case 35:
             // ORI/ANDI/SUBI/ADDI/EORI/CMPI, including ORI/ANDI/EORI to CCR/SR (M68000PRM).
             let kind = opcode & 0xFF00
             let s = Int((opcode >> 6) & 3), size = 1 << s
@@ -1086,7 +1201,7 @@ public struct MC68040: Equatable, Sendable {
             }
             if !compare { try next.write(result, to: ea, size: size, memory: &memory) }
             next.programCounter = cursor
-        case _ where opcode & 0xF000 == 0x4000:
+        case 36:
             // Miscellaneous subset (M68000PRM): NEGX/CLR/NEG/NOT/TST, SWAP, PEA, EXT/EXTB, MOVEM,
             // LINK and UNLK. CHK, MOVE CCR, TAS, NBCD, MULL/DIVL, BKPT etc. remain unsupported.
             let mode = Int((opcode >> 3) & 7), register = Int(opcode & 7)
@@ -1217,9 +1332,9 @@ public struct MC68040: Equatable, Sendable {
                 throw unsupported
             }
             next.programCounter = cursor
-        case _ where opcode & 0xF8C0 == 0xE8C0:
+        case 37:
             try next.bitField(opcode, base: base, memory: &memory)
-        case _ where opcode & 0xF000 == 0xE000:
+        case 38:
             // ASd/LSd/ROXd/ROd on Dn (byte/word/long) and on memory words (M68000PRM 4-22 etc.).
             let left = opcode & 0x0100 != 0
             var size: Int, kind: Int, count: Int

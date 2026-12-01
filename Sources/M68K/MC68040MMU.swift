@@ -34,7 +34,9 @@ public final class MC68040TranslationCache: Equatable, @unchecked Sendable {
             self.modified = modified
         }
     }
-    @usableFromInline var entries: [UInt64: Entry] = [:]
+    // The cache is only touched from the thread running its CPU; skipping the runtime
+    // exclusivity checks matters because `slots` is read for every instruction.
+    @exclusivity(unchecked) @usableFromInline var entries: [UInt64: Entry] = [:]
     /// Direct-mapped front cache, one half per privilege level, holding page-table and
     /// transparent-translation results alike. `tag` is the logical page number plus one, so
     /// that zeroed memory is an empty cache. `writeReady` means a write needs no table
@@ -46,8 +48,11 @@ public final class MC68040TranslationCache: Equatable, @unchecked Sendable {
     }
     @usableFromInline static let slotsPerPrivilege = 1024
     /// Allocated when translation is first enabled: most CPU values never need it.
-    @usableFromInline var slots: UnsafeMutablePointer<Slot>?
-    @usableFromInline var slotsUsed = false
+    @exclusivity(unchecked) @usableFromInline var slots: UnsafeMutablePointer<Slot>?
+    @exclusivity(unchecked) @usableFromInline var slotsUsed = false
+    /// Counts flushes. Every change to a translation register flushes, so a bus built
+    /// from those registers is current for as long as this stands still.
+    @exclusivity(unchecked) @usableFromInline var epoch: UInt32 = 0
 
     @inlinable public init() {}
     deinit { free(slots) }
@@ -59,6 +64,7 @@ public final class MC68040TranslationCache: Equatable, @unchecked Sendable {
         return allocated
     }
     @inlinable public func flush() {
+        epoch &+= 1
         if !entries.isEmpty { entries.removeAll(keepingCapacity: true) }
         if slotsUsed, let slots {
             UnsafeMutableRawPointer(slots).initializeMemory(as: UInt8.self, repeating: 0,
@@ -78,6 +84,7 @@ public final class MC68040TranslationCache: Equatable, @unchecked Sendable {
         @inlinable var slots: UnsafeMutablePointer<Slot> {
             reference._withUnsafeGuaranteedRef { $0.slots ?? $0.allocateSlots() }
         }
+        @inlinable var epoch: UInt32 { reference._withUnsafeGuaranteedRef { $0.epoch } }
         @inlinable static func == (lhs: Handle, rhs: Handle) -> Bool { true }
     }
 }
@@ -223,6 +230,7 @@ public struct MC68040TranslatingBus<Base: M68KBus>: M68KBus {
         try base.pointee.writeLong(value, at: translate(address, write: true))
     }
     @inlinable public mutating func resetDevices() { base.pointee.resetDevices() }
+    @inlinable public var needsAttention: Bool { base.pointee.needsAttention }
 
     /// PTEST (MC68040UM 3.5): searches the TTRs and, with TC.E set, the tables of the
     /// requested privilege, reading descriptors from physical memory. Returns MMUSR:

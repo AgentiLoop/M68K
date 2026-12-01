@@ -21,11 +21,17 @@ public protocol M68KBus {
     /// MC68040 PTEST hook: the MMU wrapper answers with an MMUSR value computed from
     /// physical memory; plain buses return nil.
     mutating func ptest(_ address: UInt32, write: Bool, supervisor: Bool) -> UInt32?
+    /// True once an access may have changed what the machine has to do between
+    /// instructions, such as which interrupt it presents. `MC68040.run` returns after the
+    /// instruction that set it; the machine clears it. A bus that never sets it (the
+    /// default) must do such work some other way, or call `step` per instruction.
+    var needsAttention: Bool { get }
 }
 
 extension M68KBus {
     @inlinable public mutating func resetDevices() {}
     @inlinable public mutating func ptest(_ address: UInt32, write: Bool, supervisor: Bool) -> UInt32? { nil }
+    @inlinable public var needsAttention: Bool { false }
 }
 
 /// Word and long accesses as the 68000 makes them: an odd address is an address error and
