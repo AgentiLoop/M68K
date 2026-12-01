@@ -19,25 +19,20 @@ public struct MC68000: Equatable, Sendable {
     /// (every instruction works on a copy and commits it on success) is a plain memory copy
     /// with no allocation or reference counting.
     @usableFromInline struct Registers: Equatable, Sendable {
-        @usableFromInline var r0: UInt32 = 0
-        @usableFromInline var r1: UInt32 = 0
-        @usableFromInline var r2: UInt32 = 0
-        @usableFromInline var r3: UInt32 = 0
-        @usableFromInline var r4: UInt32 = 0
-        @usableFromInline var r5: UInt32 = 0
-        @usableFromInline var r6: UInt32 = 0
-        @usableFromInline var r7: UInt32 = 0
+        /// A vector rather than eight fields: indexing it compiles to one load or store,
+        /// where indexing fields through a raw pointer copied the struct first.
+        @usableFromInline var storage = SIMD8<UInt32>()
 
         @inlinable init() {}
 
         @inlinable subscript(index: Int) -> UInt32 {
-            get {
+            @inline(__always) get {
                 precondition((0..<8).contains(index))
-                return withUnsafeBytes(of: self) { $0.load(fromByteOffset: index * 4, as: UInt32.self) }
+                return storage[index & 7]
             }
-            set {
+            @inline(__always) set {
                 precondition((0..<8).contains(index))
-                withUnsafeMutableBytes(of: &self) { $0.storeBytes(of: newValue, toByteOffset: index * 4, as: UInt32.self) }
+                storage[index & 7] = newValue
             }
         }
     }

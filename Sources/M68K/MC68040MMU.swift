@@ -1,3 +1,9 @@
+#if canImport(Darwin)
+import Darwin
+#else
+import Glibc
+#endif
+
 /// MC68040 address translation (MC68040UM section 3): transparent translation registers,
 /// then the three-level root/pointer/page tables for 4 KB or 8 KB pages, with indirect page
 /// descriptors and U/M history bits. Not modelled: instruction vs data TTR distinction (all
@@ -29,25 +35,35 @@ public final class MC68040TranslationCache: Equatable, @unchecked Sendable {
         }
     }
     @usableFromInline var entries: [UInt64: Entry] = [:]
+    /// Direct-mapped front cache, one half per privilege level, holding page-table and
+    /// transparent-translation results alike. `tag` is the logical page number plus one, so
+    /// that zeroed memory is an empty cache. `writeReady` means a write needs no table
+    /// update or fault.
     @usableFromInline struct Slot {
-        @usableFromInline var key: UInt64 = .max
-        @usableFromInline var entry = Entry(physicalPage: 0, writable: false, modified: false)
-        @inlinable init() {}
+        @usableFromInline var tag: UInt32
+        @usableFromInline var physicalPage: UInt32
+        @usableFromInline var writeReady: Bool
     }
-    @usableFromInline let slots: UnsafeMutablePointer<Slot>
+    @usableFromInline static let slotsPerPrivilege = 1024
+    /// Allocated when translation is first enabled: most CPU values never need it.
+    @usableFromInline var slots: UnsafeMutablePointer<Slot>?
+    @usableFromInline var slotsUsed = false
 
-    @inlinable public init() {
-        slots = .allocate(capacity: 256)
-        slots.initialize(repeating: Slot(), count: 256)
-    }
-    deinit {
-        slots.deinitialize(count: 256)
-        slots.deallocate()
+    @inlinable public init() {}
+    deinit { free(slots) }
+
+    @usableFromInline func allocateSlots() -> UnsafeMutablePointer<Slot> {
+        let allocated = calloc(2 * Self.slotsPerPrivilege, MemoryLayout<Slot>.stride)!
+            .bindMemory(to: Slot.self, capacity: 2 * Self.slotsPerPrivilege)
+        slots = allocated
+        return allocated
     }
     @inlinable public func flush() {
-        if !entries.isEmpty {
-            entries.removeAll(keepingCapacity: true)
-            for index in 0..<256 { slots[index].key = .max }
+        if !entries.isEmpty { entries.removeAll(keepingCapacity: true) }
+        if slotsUsed, let slots {
+            UnsafeMutableRawPointer(slots).initializeMemory(as: UInt8.self, repeating: 0,
+                                                            count: 2 * Self.slotsPerPrivilege * MemoryLayout<Slot>.stride)
+            slotsUsed = false
         }
     }
     public static func == (lhs: MC68040TranslationCache, rhs: MC68040TranslationCache) -> Bool { true }
@@ -59,7 +75,9 @@ public final class MC68040TranslationCache: Equatable, @unchecked Sendable {
         @usableFromInline let reference: Unmanaged<MC68040TranslationCache>
         @inlinable init() { reference = .passRetained(MC68040TranslationCache()) }
         @inlinable var cache: MC68040TranslationCache { reference.takeUnretainedValue() }
-        @inlinable var slots: UnsafeMutablePointer<Slot> { reference._withUnsafeGuaranteedRef { $0.slots } }
+        @inlinable var slots: UnsafeMutablePointer<Slot> {
+            reference._withUnsafeGuaranteedRef { $0.slots ?? $0.allocateSlots() }
+        }
         @inlinable static func == (lhs: Handle, rhs: Handle) -> Bool { true }
     }
 }
@@ -73,7 +91,9 @@ public struct MC68040TranslatingBus<Base: M68KBus>: M68KBus {
     @usableFromInline let largePages: Bool
     @usableFromInline var supervisor: Bool
     @usableFromInline let cache: MC68040TranslationCache.Handle
-    @usableFromInline let slots: UnsafeMutablePointer<MC68040TranslationCache.Slot>
+    /// The front-cache half for the current privilege level.
+    @usableFromInline let slots: UnsafeMutablePointer<MC68040TranslationCache.Slot>?
+    @usableFromInline let pageShift: UInt32
     @usableFromInline let enabled: Bool
 
     @inlinable init(base: UnsafeMutablePointer<Base>, cpu: MC68040, supervisor: Bool, enabled: Bool = true) {
@@ -86,7 +106,8 @@ public struct MC68040TranslatingBus<Base: M68KBus>: M68KBus {
         largePages = cpu.translationControl & 0x4000 != 0
         self.supervisor = supervisor
         cache = cpu.translationCache
-        slots = cache.slots
+        slots = enabled ? cache.slots.advanced(by: supervisor ? MC68040TranslationCache.slotsPerPrivilege : 0) : nil
+        pageShift = largePages ? 13 : 12
     }
 
     @inlinable func fault(_ address: UInt32, _ write: Bool) -> MC68040TranslationFault {
@@ -102,8 +123,22 @@ public struct MC68040TranslatingBus<Base: M68KBus>: M68KBus {
         }
     }
 
-    @inlinable mutating func translate(_ address: UInt32, write: Bool) throws -> UInt32 {
+    /// Logical to physical. The front cache answers repeated accesses to a page; the slow
+    /// path applies the transparent translation registers, then the page tables.
+    @inlinable @inline(__always) mutating func translate(_ address: UInt32, write: Bool) throws -> UInt32 {
         guard enabled else { return address }
+        let page = address >> pageShift
+        let slot = slots.unsafelyUnwrapped.advanced(by: Int(page) & (MC68040TranslationCache.slotsPerPrivilege - 1))
+        if slot.pointee.tag == page &+ 1 && (!write || slot.pointee.writeReady) {
+            return slot.pointee.physicalPage | (address & ((1 << pageShift) - 1))
+        }
+        return try translateSlow(address, write: write)
+    }
+
+    @usableFromInline @inline(never) mutating func translateSlow(_ address: UInt32, write: Bool) throws -> UInt32 {
+        let page = address >> pageShift
+        let offset = address & ((1 << pageShift) - 1)
+        let slot = slots.unsafelyUnwrapped.advanced(by: Int(page) & (MC68040TranslationCache.slotsPerPrivilege - 1))
         for index in 0..<4 {
             let register = transparentRegister(index)
             guard register & 0x8000 != 0 else { continue }
@@ -112,27 +147,25 @@ public struct MC68040TranslatingBus<Base: M68KBus>: M68KBus {
             let field = (register >> 13) & 3
             guard field >= 2 || (field == 1) == supervisor else { continue }
             if write && register & 4 != 0 { throw fault(address, write) }
+            // A register covers whole 16 MB blocks, so the page it matched is cacheable.
+            slot.pointee.tag = page &+ 1
+            slot.pointee.physicalPage = address & ~((1 << pageShift) - 1)
+            slot.pointee.writeReady = register & 4 == 0
+            cache.cache.slotsUsed = true
             return address
         }
-        let pageShift: UInt32 = largePages ? 13 : 12
-        let key = UInt64(supervisor ? 1 : 0) << 32 | UInt64(address >> pageShift)
-        let offset = address & ((1 << pageShift) - 1)
-        // Front cache avoids hashing on repeated instruction/data page accesses. Keep
-        // the backing cache so collisions do not change guest-visible flush semantics.
-        let slot = slots.advanced(by: Int(key & 255))
-        if slot.pointee.key == key {
-            let entry = slot.pointee.entry
-            if !write || (entry.writable && entry.modified) { return entry.physicalPage | offset }
+        let key = UInt64(supervisor ? 1 : 0) << 32 | UInt64(page)
+        var entry: MC68040TranslationCache.Entry
+        if let cached = cache.cache.entries[key], !write || (cached.writable && cached.modified) {
+            entry = cached
+        } else {
+            entry = try walk(address, write: write)
+            cache.cache.entries[key] = entry
         }
-        if let entry = cache.cache.entries[key], !write || (entry.writable && entry.modified) {
-            slot.pointee.key = key
-            slot.pointee.entry = entry
-            return entry.physicalPage | offset
-        }
-        let entry = try walk(address, write: write)
-        cache.cache.entries[key] = entry
-        slot.pointee.key = key
-        slot.pointee.entry = entry
+        slot.pointee.tag = page &+ 1
+        slot.pointee.physicalPage = entry.physicalPage
+        slot.pointee.writeReady = entry.writable && entry.modified
+        cache.cache.slotsUsed = true
         return entry.physicalPage | offset
     }
 
@@ -171,22 +204,22 @@ public struct MC68040TranslatingBus<Base: M68KBus>: M68KBus {
                      writable: !writeProtected, modified: page & 0x10 != 0)
     }
 
-    @inlinable public mutating func readByte(at address: UInt32) throws -> UInt8 {
+    @inlinable @inline(__always) public mutating func readByte(at address: UInt32) throws -> UInt8 {
         try base.pointee.readByte(at: translate(address, write: false))
     }
-    @inlinable public mutating func readWord(at address: UInt32) throws -> UInt16 {
+    @inlinable @inline(__always) public mutating func readWord(at address: UInt32) throws -> UInt16 {
         try base.pointee.readWord(at: translate(address, write: false))
     }
-    @inlinable public mutating func readLong(at address: UInt32) throws -> UInt32 {
+    @inlinable @inline(__always) public mutating func readLong(at address: UInt32) throws -> UInt32 {
         try base.pointee.readLong(at: translate(address, write: false))
     }
-    @inlinable public mutating func writeByte(_ value: UInt8, at address: UInt32) throws {
+    @inlinable @inline(__always) public mutating func writeByte(_ value: UInt8, at address: UInt32) throws {
         try base.pointee.writeByte(value, at: translate(address, write: true))
     }
-    @inlinable public mutating func writeWord(_ value: UInt16, at address: UInt32) throws {
+    @inlinable @inline(__always) public mutating func writeWord(_ value: UInt16, at address: UInt32) throws {
         try base.pointee.writeWord(value, at: translate(address, write: true))
     }
-    @inlinable public mutating func writeLong(_ value: UInt32, at address: UInt32) throws {
+    @inlinable @inline(__always) public mutating func writeLong(_ value: UInt32, at address: UInt32) throws {
         try base.pointee.writeLong(value, at: translate(address, write: true))
     }
     @inlinable public mutating func resetDevices() { base.pointee.resetDevices() }

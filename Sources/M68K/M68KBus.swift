@@ -32,22 +32,22 @@ extension M68KBus {
 /// never reaches the bus. The reported address is all 32 bits of the 68000's address, as the
 /// exception frame holds them; only the low 24 would have reached the pins.
 extension M68KBus {
-    @inlinable mutating func readAlignedWord(at address: UInt32) throws -> UInt16 {
+    @inlinable @inline(__always) mutating func readAlignedWord(at address: UInt32) throws -> UInt16 {
         guard address & 1 == 0 else { throw CPUError.addressError(address: address, isWrite: false) }
         return try readWord(at: address)
     }
 
-    @inlinable mutating func readAlignedLong(at address: UInt32) throws -> UInt32 {
+    @inlinable @inline(__always) mutating func readAlignedLong(at address: UInt32) throws -> UInt32 {
         guard address & 1 == 0 else { throw CPUError.addressError(address: address, isWrite: false) }
         return try readLong(at: address)
     }
 
-    @inlinable mutating func writeAlignedWord(_ value: UInt16, at address: UInt32) throws {
+    @inlinable @inline(__always) mutating func writeAlignedWord(_ value: UInt16, at address: UInt32) throws {
         guard address & 1 == 0 else { throw CPUError.addressError(address: address, isWrite: true) }
         try writeWord(value, at: address)
     }
 
-    @inlinable mutating func writeAlignedLong(_ value: UInt32, at address: UInt32) throws {
+    @inlinable @inline(__always) mutating func writeAlignedLong(_ value: UInt32, at address: UInt32) throws {
         guard address & 1 == 0 else { throw CPUError.addressError(address: address, isWrite: true) }
         try writeLong(value, at: address)
     }

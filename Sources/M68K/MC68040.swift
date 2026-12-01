@@ -128,7 +128,7 @@ public struct MC68040: Equatable, Sendable {
     // out of line on a CPU held in memory, each first copies the whole 293-byte value.
     @inlinable public subscript(data index: Int) -> UInt32 {
         @inline(__always) get { dataRegisters[index] }
-        set { dataRegisters[index] = newValue }
+        @inline(__always) set { dataRegisters[index] = newValue }
     }
 
     /// A7 selects USP in user mode, otherwise ISP (M clear) or MSP (M set).
@@ -139,7 +139,7 @@ public struct MC68040: Equatable, Sendable {
             if status & 0x2000 == 0 { return userStackPointer }
             return status & 0x1000 == 0 ? interruptStackPointer : masterStackPointer
         }
-        set {
+        @inline(__always) set {
             precondition((0..<8).contains(index))
             if index != 7 { addressRegisters[index] = newValue }
             else if status & 0x2000 == 0 { userStackPointer = newValue }
@@ -184,13 +184,13 @@ public struct MC68040: Equatable, Sendable {
         self[address: 7] = stack
     }
 
-    @inlinable static func readOperandWord<Bus: M68KBus>(at address: UInt32, memory: inout Bus) throws -> UInt16 {
+    @inlinable @inline(__always) static func readOperandWord<Bus: M68KBus>(at address: UInt32, memory: inout Bus) throws -> UInt16 {
         if address & 1 == 0 { return try memory.readWord(at: address) }
         let high = try memory.readByte(at: address)
         return UInt16(high) << 8 | UInt16(try memory.readByte(at: address &+ 1))
     }
 
-    @inlinable static func writeOperandWord<Bus: M68KBus>(_ value: UInt16, at address: UInt32, memory: inout Bus) throws {
+    @inlinable @inline(__always) static func writeOperandWord<Bus: M68KBus>(_ value: UInt16, at address: UInt32, memory: inout Bus) throws {
         if address & 1 == 0 { try memory.writeWord(value, at: address) }
         else {
             try memory.writeByte(UInt8(value >> 8), at: address)
@@ -1304,7 +1304,7 @@ public struct MC68040: Equatable, Sendable {
         }
     }
 
-    @inlinable func conditionHolds(_ condition: Int) -> Bool {
+    @inlinable @inline(__always) func conditionHolds(_ condition: Int) -> Bool {
         let n = status & 8 != 0, z = status & 4 != 0
         let v = status & 2 != 0, c = status & 1 != 0
         switch condition {
@@ -1457,7 +1457,7 @@ public struct MC68040: Equatable, Sendable {
     }
 
     /// N and Z from the result, V and C cleared, X unchanged.
-    @inlinable mutating func setLogicFlags(_ result: UInt32, mask: UInt32) {
+    @inlinable @inline(__always) mutating func setLogicFlags(_ result: UInt32, mask: UInt32) {
         status &= 0xFFF0
         if result & mask == 0 { status |= 4 }
         if result & ((mask >> 1) &+ 1) != 0 { status |= 8 }
@@ -1593,17 +1593,17 @@ public struct MC68040: Equatable, Sendable {
         if carry { status |= compare ? 1 : 0x11 }
     }
 
-    @inlinable static func signExtend(_ word: UInt16) -> UInt32 {
+    @inlinable @inline(__always) static func signExtend(_ word: UInt16) -> UInt32 {
         UInt32(bitPattern: Int32(Int16(bitPattern: word)))
     }
 
-    @inlinable static func fetchLong<Bus: M68KBus>(at address: UInt32, memory: inout Bus) throws -> UInt32 {
+    @inlinable @inline(__always) static func fetchLong<Bus: M68KBus>(at address: UInt32, memory: inout Bus) throws -> UInt32 {
         let high = try memory.readAlignedWord(at: address)
         return UInt32(high) << 16 | UInt32(try memory.readAlignedWord(at: address &+ 2))
     }
 
     /// Split non-long-aligned operands into aligned bus accesses (MC68040UM 7.3).
-    @inlinable static func readOperandLong<Bus: M68KBus>(at address: UInt32, memory: inout Bus) throws -> UInt32 {
+    @inlinable @inline(__always) static func readOperandLong<Bus: M68KBus>(at address: UInt32, memory: inout Bus) throws -> UInt32 {
         if address & 3 == 0 { return try memory.readLong(at: address) }
         if address & 1 == 0 {
             let high = try memory.readWord(at: address)
@@ -1615,7 +1615,7 @@ public struct MC68040: Equatable, Sendable {
         return UInt32(high) << 24 | UInt32(middle) << 8 | UInt32(low)
     }
 
-    @inlinable static func writeOperandLong<Bus: M68KBus>(_ value: UInt32, at address: UInt32, memory: inout Bus) throws {
+    @inlinable @inline(__always) static func writeOperandLong<Bus: M68KBus>(_ value: UInt32, at address: UInt32, memory: inout Bus) throws {
         if address & 3 == 0 { try memory.writeLong(value, at: address) }
         else if address & 1 == 0 {
             try memory.writeWord(UInt16(value >> 16), at: address)
