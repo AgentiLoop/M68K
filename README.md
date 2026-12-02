@@ -61,7 +61,15 @@ let clocks = try cpu.step(memory: &bus)   // one instruction, its time in CPU cl
   prefetch does, even if the reset changed what is at that address.
 - The CPU checks word and long accesses for odd addresses itself, so a bus
   needs no alignment rule. An error thrown by the bus stops `step` with the
-  CPU's registers unchanged.
+  CPU's registers unchanged, unless it conforms to `M68KAccessFault`: that is
+  the machine's bus error (/BERR) and takes vector 2 with the 68000's 14-byte
+  frame (`cpu.stopsOnBusError = true` rethrows it instead). The frame is
+  written with the registers as they were before the instruction.
+- `interrupt(level:vector:memory:)` takes the vector number a device supplies
+  in the acknowledge cycle; without one the interrupt is autovectored. The
+  machine passes 24 for a spurious interrupt.
+- CLR, Scc and MOVE from SR read a memory operand before they write it, as the
+  68000 does; a device register sees both accesses.
 - The members are `@inlinable`, so a release build of the client compiles the
   CPU specialized for its bus type.
 
@@ -71,7 +79,13 @@ bus cycles inside an instruction. The 68010 has no core.
 ### MC68040 (since 1.1.0)
 
 `MC68040` is a functional (untimed) 68040 core with the same `reset`, `step`
-and `interrupt` shape; `step` returns no clock count. It covers the integer
+and `interrupt` shape; `step` returns no clock count. An interrupt taken with
+the M bit set leaves its frame on the master stack and a throwaway frame on
+the interrupt stack, and RTE returns through both. `MC68040()` throws
+`CPUError.unsupportedInstruction` and `CPUError.addressError` to the host for
+an unassigned opcode and an odd instruction address; with
+`stopsOnIllegalInstruction` and `stopsOnAddressError` set to false it takes
+the illegal instruction, line F and address error exceptions instead. It covers the integer
 instruction set including 68020+ addressing, bit fields, MOVEC, MOVE16,
 CINV/CPUSH, trace exceptions, the MMU (transparent translation registers,
 4/8 KB page tables, PTEST, PFLUSH) with access-error format $7 frames, and an
@@ -120,10 +134,22 @@ What they do differently from the 68040:
   accesses, so function code lookups use the data space. `MC68020` has no MMU
   (no MC68851).
 
+- An unassigned opcode takes the illegal instruction exception, an unassigned
+  $Fxxx opcode line F, and an instruction at an odd address the address error
+  exception with the bus-error frame; `stopsOnIllegalInstruction` and
+  `stopsOnAddressError` turn these into thrown errors. The 68040's
+  single- and double-rounding FPU forms (FSADD, FDMOVE, …) are line F.
+
 The instructions the MC68020 introduced that the core lacked are there for all
 three models: TRAPcc, PACK, UNPK, CMP2, CHK2, CAS, CAS2 and MOVES (which selects
 the supervisor's or the user's translation by SFC/DFC); BKPT is an illegal
-instruction. CALLM and RTM are not implemented.
+instruction. CALLM and RTM are not implemented and are illegal instructions on
+all three (on a real MC68020 they are not).
+
+Not implemented in the 32-bit cores: instruction timing, the caches, enabled
+floating-point exception traps (`step` throws `FPUError.enabledException`),
+continuing an instruction after a bus error (RTE runs it again), the halt
+after a double bus fault, the MC68851, and CALLM/RTM.
 
 ### Clock frequencies
 
