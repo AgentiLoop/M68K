@@ -12,7 +12,8 @@ public enum M68KFloatingPointCoprocessor: Sendable {
 /// instruction's address, the fault address and a data-fault SSW, the rest zero, and RTE
 /// from it runs the instruction again; RTE also accepts formats $1, $9 and $A; the F-line
 /// is the coprocessor's or the line F exception. There is no memory management (no
-/// MC68851). CALLM and RTM are not implemented; BKPT is an illegal instruction.
+/// MC68851). CALLM and RTM are not implemented and take the illegal instruction exception,
+/// as BKPT does with nothing answering its acknowledge cycle.
 ///
 /// The bus decides how many address bits it decodes, so an MC68EC020 is this type on a bus
 /// that decodes 24.
@@ -65,10 +66,22 @@ public struct MC68020: Equatable, Sendable {
     @inlinable public mutating func run<Bus: M68KBus>(memory: inout Bus, instructions count: Int, executed: inout Int) throws {
         try core.run(memory: &memory, instructions: count, executed: &executed)
     }
-    /// Presents an autovectored interrupt; see `MC68040.interrupt`.
+    /// Presents an interrupt, autovectored or with the device's `vector`; see `MC68040.interrupt`.
     @discardableResult
-    @inlinable public mutating func interrupt<Bus: M68KBus>(level: Int, memory: inout Bus) throws -> Bool {
-        try core.interrupt(level: level, memory: &memory)
+    @inlinable public mutating func interrupt<Bus: M68KBus>(level: Int, vector: UInt8? = nil, memory: inout Bus) throws -> Bool {
+        try core.interrupt(level: level, vector: vector, memory: &memory)
+    }
+    /// False (hardware behaviour): an unassigned opcode takes the illegal instruction or
+    /// line F exception. True: `step` throws `CPUError.unsupportedInstruction`.
+    @inlinable public var stopsOnIllegalInstruction: Bool {
+        get { core.stopsOnIllegalInstruction }
+        set { core.stopsOnIllegalInstruction = newValue }
+    }
+    /// False (hardware behaviour): an instruction at an odd address takes the address error
+    /// exception. True: `step` throws `CPUError.addressError`.
+    @inlinable public var stopsOnAddressError: Bool {
+        get { core.stopsOnAddressError }
+        set { core.stopsOnAddressError = newValue }
     }
 }
 
@@ -157,10 +170,22 @@ public struct MC68030: Equatable, Sendable {
     @inlinable public mutating func run<Bus: M68KBus>(memory: inout Bus, instructions count: Int, executed: inout Int) throws {
         try core.run(memory: &memory, instructions: count, executed: &executed)
     }
-    /// Presents an autovectored interrupt; see `MC68040.interrupt`.
+    /// Presents an interrupt, autovectored or with the device's `vector`; see `MC68040.interrupt`.
     @discardableResult
-    @inlinable public mutating func interrupt<Bus: M68KBus>(level: Int, memory: inout Bus) throws -> Bool {
-        try core.interrupt(level: level, memory: &memory)
+    @inlinable public mutating func interrupt<Bus: M68KBus>(level: Int, vector: UInt8? = nil, memory: inout Bus) throws -> Bool {
+        try core.interrupt(level: level, vector: vector, memory: &memory)
+    }
+    /// False (hardware behaviour): an unassigned opcode takes the illegal instruction or
+    /// line F exception. True: `step` throws `CPUError.unsupportedInstruction`.
+    @inlinable public var stopsOnIllegalInstruction: Bool {
+        get { core.stopsOnIllegalInstruction }
+        set { core.stopsOnIllegalInstruction = newValue }
+    }
+    /// False (hardware behaviour): an instruction at an odd address takes the address error
+    /// exception. True: `step` throws `CPUError.addressError`.
+    @inlinable public var stopsOnAddressError: Bool {
+        get { core.stopsOnAddressError }
+        set { core.stopsOnAddressError = newValue }
     }
 }
 

@@ -240,3 +240,24 @@ private func execute(_ words: [UInt16], _ cpu: inout MC68030, _ bus: inout TestB
     try execute([0x0E90, 0x0000], &cpu, &bus)
     #expect(cpu[data: 0] == 0x2222_2222)
 }
+
+@Test func mc68030StacksAUserModeExceptionThroughTheSupervisorsTables() throws {
+    var bus = tables()
+    // The user's tables map only logical page $1000, to $B000, where TRAP #0 is.
+    put32(&bus, 0x0001_5002, 0x14000)
+    put32(&bus, 0x0000_B001, 0x15004)
+    put16(&bus, [0x4E40], at: 0xB000)
+    put32(&bus, 0x1800, 32 * 4)
+    var cpu = MC68030()
+    cpu.supervisorRootPointer = 0x7FFF_0002_0001_0000
+    cpu.cpuRootPointer = 0x7FFF_0002_0001_4000
+    cpu.translationControlRegister = 0x82C0_AA00            // SRE
+    cpu.programCounter = 0x1000
+    cpu.interruptStackPointer = 0x8000
+    cpu.statusRegister = 0x0000
+    try cpu.step(memory: &bus)
+    // The frame is on the supervisor's page 7 and the vector from its page 0, neither of
+    // which the user's tables map.
+    #expect(cpu.programCounter == 0x1800 && cpu.statusRegister == 0x2000 && cpu.interruptStackPointer == 0x7FF8)
+    #expect(get16(bus, 0x7FF8) == 0x0000 && get32(bus, 0x7FFA) == 0x1002 && get16(bus, 0x7FFE) == 0x0080)
+}

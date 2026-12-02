@@ -65,8 +65,10 @@ extension MC68040 {
 
     /// FSAVE and FRESTORE with an MC68881 or MC68882: a null frame (4 bytes) while the
     /// coprocessor is in its reset state, otherwise an idle frame of version $1F, 28 bytes
-    /// for the MC68881 and 60 for the MC68882. The idle frame is zero except for its last
-    /// long, where MAME's m68kfpu.cpp writes $70000000 for the MC68881's BIU flags. A frame
+    /// for the MC68881 and 60 for the MC68882. The idle frame is as MAME's m68kfpu.cpp
+    /// (perform_fsave) writes the MC68881's: a zero command word and $FFFF, a zero operand,
+    /// and in the last long the BIU flags $78000000, where bit 27 says that no exception is
+    /// pending. The MC68882's frame is given the same ends around its longer middle. A frame
     /// of another version or size is a format error (vector 14); a busy frame is not
     /// supported and throws, as the 68040's pending-operation frames do.
     @usableFromInline mutating func coprocessorSaveRestore<Bus: M68KBus>(_ opcode: UInt16, instructionAddress: UInt32, memory: inout Bus) throws {
@@ -113,10 +115,11 @@ extension MC68040 {
                                                           opcode: opcode, memory: &memory) else { throw unsupported }
             try Self.writeOperandLong(floatingPointNull ? 0 : idle, at: address, memory: &memory)
             if !floatingPointNull {
-                for offset in stride(from: 4, to: size - 4, by: 4) {
+                try Self.writeOperandLong(0x0000_FFFF, at: address &+ 4, memory: &memory)
+                for offset in stride(from: 8, to: size - 4, by: 4) {
                     try Self.writeOperandLong(0, at: address &+ UInt32(offset), memory: &memory)
                 }
-                try Self.writeOperandLong(0x7000_0000, at: address &+ UInt32(size - 4), memory: &memory)
+                try Self.writeOperandLong(0x7800_0000, at: address &+ UInt32(size - 4), memory: &memory)
             }
         }
         programCounter = cursor

@@ -1,9 +1,9 @@
-/// MC68040 functional subset: integer state, basic branches and short exceptions.
-/// No machine-specific mapping is applied; accesses use the supplied bus directly.
-/// References: Motorola MC68040UM sections 2.2, 7.3, 8.2.3, 8.2.5, 8.2.10, 8.4.1;
-/// M68000PRM instruction entries, including RESET, RTE and MOVE USP.
-/// MMU, cache, FPU, timing and exceptions other than TRAP/selected privilege faults
-/// remain unimplemented. RTE supports format 0 only, not guest format errors.
+/// Functional (untimed) MC68040, and the integer core `MC68020` and `MC68030` run as their
+/// models. No machine-specific mapping is applied; accesses use the supplied bus directly.
+/// References: Motorola MC68040UM sections 2.2, 3, 7.3, 8.2, 8.4 and 9; M68000PRM
+/// instruction entries. The integer instruction set, the MMU (MC68040MMU.swift), the FPU
+/// (MC68040FPU*.swift), trace, interrupts and access errors are implemented; caches,
+/// timing, enabled floating-point exception traps and a double bus fault's halt are not.
 public struct MC68040: Equatable, Sendable {
     /// Raw Motorola extended format; the 16 memory padding bits are not register state.
     public struct FPRegister: Equatable, Sendable {
@@ -91,6 +91,16 @@ public struct MC68040: Equatable, Sendable {
     /// table address in the lower (MC68030UM section 9).
     @usableFromInline var cpuRoot: UInt64 = 0
     @usableFromInline var supervisorRoot: UInt64 = 0
+    /// When true (the default of `MC68040()`, which its decoder tests and diagnostics use),
+    /// an unassigned opcode or an invalid addressing mode makes `step` throw
+    /// `CPUError.unsupportedInstruction`. When false (hardware behaviour, the default of
+    /// `MC68020` and `MC68030`) it takes the illegal instruction exception (vector 4), or
+    /// for an opcode $Fxxx the line F exception (vector 11), with the opcode's address stacked.
+    public var stopsOnIllegalInstruction = true
+    /// When true (the default of `MC68040()`), an instruction word at an odd address makes
+    /// `step` throw `CPUError.addressError`. When false (hardware behaviour, the default of
+    /// `MC68020` and `MC68030`) it takes the address error exception (vector 3).
+    public var stopsOnAddressError = true
     /// Set by STOP; cleared when an interrupt is accepted.
     @usableFromInline var stopped = false
     /// Per-instruction bookkeeping for tracing: the vector of an exception the instruction
@@ -139,6 +149,8 @@ public struct MC68040: Equatable, Sendable {
     @usableFromInline init(model: Model, floatingPointUnit: FloatingPointUnit) {
         self.model = model
         self.floatingPointUnit = floatingPointUnit
+        stopsOnIllegalInstruction = false
+        stopsOnAddressError = false
         let floatingPoint = floatingPointUnit != .none
         switch model {
         case .mc68020: decoder = floatingPoint ? .mc68020FloatingPoint : .mc68020
@@ -154,7 +166,7 @@ public struct MC68040: Equatable, Sendable {
     }
 
     // The register getters, `traces`, `indexedAddress` and `read` are forced inline: called
-    // out of line on a CPU held in memory, each first copies the whole 325-byte value.
+    // out of line on a CPU held in memory, each first copies the whole 327-byte value.
     @inlinable public subscript(data index: Int) -> UInt32 {
         @inline(__always) get { dataRegisters[index] }
         @inline(__always) set { dataRegisters[index] = newValue }
@@ -188,6 +200,8 @@ public struct MC68040: Equatable, Sendable {
     @inlinable mutating func enterShortException<Bus: M68KBus>(vector: UInt16, savedPC: UInt32, memory: inout Bus) throws {
         instructionException = vector
         let savedStatus = status
+        // The frame and the vector belong to the supervisor's address space.
+        if savedStatus & 0x2000 == 0 { _ = memory.selectTranslation(supervisor: true) }
         status = (status | 0x2000) & ~0xC000
         let stack = self[address: 7] &- 8
         try Self.writeOperandWord(savedStatus, at: stack, memory: &memory)
@@ -203,6 +217,7 @@ public struct MC68040: Equatable, Sendable {
                                                                 memory: inout Bus) throws {
         instructionException = vector
         let savedStatus = status
+        if savedStatus & 0x2000 == 0 { _ = memory.selectTranslation(supervisor: true) }
         status = (status | 0x2000) & ~0xC000
         let stack = self[address: 7] &- 12
         try Self.writeOperandWord(savedStatus, at: stack, memory: &memory)
@@ -227,10 +242,11 @@ public struct MC68040: Equatable, Sendable {
         }
     }
 
-    /// Executes one instruction from the documented subset; no cycle count is supplied.
-    /// Trace-enabled execution is rejected before fetching. Unsupported opcodes and odd
-    /// instruction addresses throw host diagnostics, not emulated exceptions. An odd
-    /// branch/return target faults on the next step (no prefetch is modelled).
+    /// Executes one instruction; no cycle count is supplied. Unassigned opcodes and odd
+    /// instruction addresses throw host diagnostics or take their exceptions, as
+    /// `stopsOnIllegalInstruction` and `stopsOnAddressError` say. An odd branch or return
+    /// target faults on the next step (no prefetch is modelled), so the address error's
+    /// frame holds the odd address and not that of the instruction that jumped.
     /// CPU state commits only on success; bus reads and partial writes cannot be undone.
     /// With TC.E set, every access is translated by `MC68040TranslatingBus` (transparent
     /// translation registers, then the page tables); otherwise addresses are physical.
@@ -325,25 +341,14 @@ public struct MC68040: Equatable, Sendable {
     @inlinable mutating func takeAccessFault<Bus: M68KBus>(address: UInt32, write: Bool, pc: UInt32, memory: inout Bus) throws {
         let user = status & 0x2000 == 0
         try translated(memory: &memory, supervisor: true) { cpu, bus in
-            let savedStatus = cpu.status
-            cpu.status = (cpu.status | 0x2000) & ~0xC000
             if cpu.model != .mc68040 {
-                // MC68020/MC68030 long bus-fault frame, format $B, 46 words (MC68030UM
-                // section 8): SR, the faulting instruction's PC, the SSW at +$0A and the
-                // fault address at +$10. The internal state is zero; RTE restarts the instruction.
-                let stack = cpu[address: 7] &- 92
-                for offset in stride(from: 0, to: 92, by: 4) { try Self.writeOperandLong(0, at: stack &+ UInt32(offset), memory: &bus) }
-                try Self.writeOperandWord(savedStatus, at: stack, memory: &bus)
-                try Self.writeOperandLong(pc, at: stack &+ 2, memory: &bus)
-                try Self.writeOperandWord(0xB008, at: stack &+ 6, memory: &bus)
                 // SSW: DF (bit 8), RW (bit 6) for reads, SIZE byte (01), FC user/supervisor data.
                 let ssw: UInt16 = 0x0100 | (write ? 0 : 0x0040) | 0x0010 | (user ? 1 : 5)
-                try Self.writeOperandWord(ssw, at: stack &+ 10, memory: &bus)
-                try Self.writeOperandLong(address, at: stack &+ 16, memory: &bus)
-                cpu.programCounter = try Self.readOperandLong(at: cpu.vectorBaseRegister &+ 8, memory: &bus)
-                cpu[address: 7] = stack
+                try cpu.enterLongFaultFrame(vector: 2, pc: pc, statusWord: ssw, address: address, memory: &bus)
                 return
             }
+            let savedStatus = cpu.status
+            cpu.status = (cpu.status | 0x2000) & ~0xC000
             let stack = cpu[address: 7] &- 60
             for offset in stride(from: 0, to: 60, by: 4) { try Self.writeOperandLong(0, at: stack &+ UInt32(offset), memory: &bus) }
             try Self.writeOperandWord(savedStatus, at: stack, memory: &bus)
@@ -359,18 +364,74 @@ public struct MC68040: Equatable, Sendable {
         }
     }
 
-    /// Presents an autovectored interrupt (vector 24 + level) with a format 0 frame on the
-    /// interrupt stack (MC68040UM 8.1.3). Accepted when level is 7 or above the SR mask.
-    /// The master-stack throwaway frame is not modelled (M is cleared on entry).
+    /// MC68020/MC68030 long bus-fault frame, format $B, 46 words (MC68030UM section 8): SR,
+    /// `pc`, the format and vector offset, the SSW at +$0A and the fault address at +$10. The
+    /// internal state is zero, so RTE can only run the instruction at `pc` again.
+    @inlinable mutating func enterLongFaultFrame<Bus: M68KBus>(vector: UInt16, pc: UInt32, statusWord: UInt16,
+                                                              address: UInt32, memory: inout Bus) throws {
+        let savedStatus = status
+        if savedStatus & 0x2000 == 0 { _ = memory.selectTranslation(supervisor: true) }
+        status = (status | 0x2000) & ~0xC000
+        let stack = self[address: 7] &- 92
+        for offset in stride(from: 0, to: 92, by: 4) { try Self.writeOperandLong(0, at: stack &+ UInt32(offset), memory: &memory) }
+        try Self.writeOperandWord(savedStatus, at: stack, memory: &memory)
+        try Self.writeOperandLong(pc, at: stack &+ 2, memory: &memory)
+        try Self.writeOperandWord(0xB000 | vector * 4, at: stack &+ 6, memory: &memory)
+        try Self.writeOperandWord(statusWord, at: stack &+ 10, memory: &memory)
+        try Self.writeOperandLong(address, at: stack &+ 16, memory: &memory)
+        programCounter = try Self.readOperandLong(at: vectorBaseRegister &+ UInt32(vector) * 4, memory: &memory)
+        self[address: 7] = stack
+    }
+
+    /// What an instruction that could not be executed does instead of throwing `error` to the
+    /// host: the illegal instruction or line F exception for an unassigned opcode, the address
+    /// error exception for an odd instruction address; see `stopsOnIllegalInstruction` and
+    /// `stopsOnAddressError`. Neither is followed by a trace exception. The address error of
+    /// an MC68020/MC68030 has the bus-fault frame (as MAME's m68ki_exception_address_error
+    /// stacks it), with a read of the program space in its SSW; that of the 68040 a format
+    /// $2 frame whose address field is the odd address less one. Any other error is rethrown.
+    @usableFromInline mutating func takeInstructionFault<Bus: M68KBus>(_ error: any Error, memory: inout Bus) throws {
+        var next = self
+        switch error {
+        case CPUError.unsupportedInstruction(let opcode, _) where !stopsOnIllegalInstruction:
+            try next.enterShortException(vector: opcode >= 0xF000 ? 11 : 4, savedPC: programCounter, memory: &memory)
+        case CPUError.addressError(let address, _) where !stopsOnAddressError:
+            if model == .mc68040 {
+                try next.enterFormat2Exception(vector: 3, savedPC: programCounter, instructionAddress: address & ~1, memory: &memory)
+            } else {
+                let statusWord: UInt16 = 0x0040 | 0x0020 | (status & 0x2000 == 0 ? 2 : 6)
+                try next.enterLongFaultFrame(vector: 3, pc: programCounter, statusWord: statusWord, address: address, memory: &memory)
+            }
+        default:
+            throw error
+        }
+        self = next
+    }
+
+    /// Presents an interrupt with a format 0 frame (MC68040UM 8.1.3). Accepted when level is
+    /// 7 or above the SR mask. `vector` is the number the interrupting device supplies in the
+    /// acknowledge cycle; nil is an autovector (24 + level), and a machine whose acknowledge
+    /// cycle ends in a bus error passes 24, the spurious interrupt. With M set the frame goes
+    /// on the master stack, M is cleared and a throwaway frame (format $1: the same SR with
+    /// S set, PC and vector) goes on the interrupt stack, from which RTE returns through both.
     @discardableResult
-    @inlinable public mutating func interrupt<Bus: M68KBus>(level: Int, memory: inout Bus) throws -> Bool {
+    @inlinable public mutating func interrupt<Bus: M68KBus>(level: Int, vector: UInt8? = nil, memory: inout Bus) throws -> Bool {
         guard (1...7).contains(level), level == 7 || level > Int((status >> 8) & 7) else { return false }
         var accepted = false
         try translated(memory: &memory, supervisor: true) { cpu, bus in
             var next = cpu
             next.stopped = false
-            try next.enterShortException(vector: UInt16(24 + level), savedPC: cpu.programCounter, memory: &bus)
-            next.status = (next.status & 0xE8FF) | UInt16(level) << 8
+            let number = UInt16(vector ?? UInt8(24 + level))
+            try next.enterShortException(vector: number, savedPC: cpu.programCounter, memory: &bus)
+            if cpu.status & 0x1000 != 0 {
+                next.status &= ~0x1000
+                let stack = next.interruptStackPointer &- 8
+                try Self.writeOperandWord(cpu.status | 0x2000, at: stack, memory: &bus)
+                try Self.writeOperandLong(cpu.programCounter, at: stack &+ 2, memory: &bus)
+                try Self.writeOperandWord(0x1000 | number * 4, at: stack &+ 6, memory: &bus)
+                next.interruptStackPointer = stack
+            }
+            next.status = (next.status & 0xF8FF) | UInt16(level) << 8
             next.instructionException = 0
             cpu = next
             accepted = true
@@ -479,7 +540,10 @@ public struct MC68040: Equatable, Sendable {
         guard !stopped else { return }
         let previous = self
         do { try previous.executeInstruction(into: &self, memory: &memory) }
-        catch { self = previous; throw error }
+        catch {
+            self = previous
+            try takeInstructionFault(error, memory: &memory)
+        }
     }
 
     /// `self` is the state before the instruction; `next` starts equal to it and receives the effects.
@@ -913,41 +977,19 @@ public struct MC68040: Equatable, Sendable {
                 next.programCounter = target
             }
         case 27:
-            // MOVE <ea>,SR: non-indexed data modes (M68000PRM 6-19–6-20).
-            let mode = (opcode >> 3) & 7
-            let register = Int(opcode & 7)
-            guard mode == 0 || (2...5).contains(mode) || (mode == 7 && (register == 0 || register == 1 || register == 2 || register == 4)) else {
+            // MOVE <ea>,SR: any data addressing mode (M68000PRM 6-19–6-20).
+            let mode = Int((opcode >> 3) & 7), register = Int(opcode & 7)
+            guard mode != 1, mode != 7 || register <= 4 else {
                 throw CPUError.unsupportedInstruction(opcode: opcode, address: programCounter)
             }
             if status & 0x2000 == 0 {
                 try next.enterShortException(vector: 8, savedPC: programCounter, memory: &memory)
                 break
             }
-            let value: UInt16
-            if mode == 0 {
-                value = UInt16(truncatingIfNeeded: self[data: register])
-            } else if mode == 7 && register == 4 {
-                value = try memory.readAlignedWord(at: base)
-                next.programCounter = base &+ 2
-            } else {
-                let address: UInt32
-                if (2...4).contains(mode) {
-                    address = self[address: register] &- (mode == 4 ? 2 : 0)
-                    if mode == 3 { next[address: register] = address &+ 2 }
-                    if mode == 4 { next[address: register] = address }
-                } else if mode == 5 || register == 0 || register == 2 {
-                    let displacement = UInt32(bitPattern: Int32(Int16(bitPattern: try memory.readAlignedWord(at: base))))
-                    let origin: UInt32 = mode == 5 ? self[address: register] : register == 2 ? base : 0
-                    address = origin &+ displacement
-                    next.programCounter = base &+ 2
-                } else {
-                    let high = try memory.readAlignedWord(at: base)
-                    let low = try memory.readAlignedWord(at: base &+ 2)
-                    address = UInt32(high) << 16 | UInt32(low)
-                    next.programCounter = base &+ 4
-                }
-                value = try Self.readOperandWord(at: address, memory: &memory)
-            }
+            var cursor = base
+            let ea = try next.operand(mode: mode, register: register, size: 2, cursor: &cursor, opcode: opcode, memory: &memory)
+            let value = UInt16(try next.read(ea, size: 2, memory: &memory))
+            next.programCounter = cursor
             // Commit source A7 updates to its original bank before changing S/M.
             next.statusRegister = value
         case 28:
@@ -962,16 +1004,22 @@ public struct MC68040: Equatable, Sendable {
                     try next.returnFromException(instructionAddress: programCounter, memory: &memory)
                     break
                 }
-                let stack = self[address: 7]
-                let restoredStatus = try Self.readOperandWord(at: stack, memory: &memory)
-                let restoredPC = try Self.readOperandLong(at: stack &+ 2, memory: &memory)
-                let format = try Self.readOperandWord(at: stack &+ 6, memory: &memory) >> 12
-                // Format 0 (four-word), 2 and 3 (six-word) frames (MC68040UM 8.4).
-                // Format $7 (access error) restarts the faulted instruction; write-backs are not replayed.
-                guard format == 0 || format == 2 || format == 3 || format == 7 else { throw ExecutionError.stackFrameNotImplemented(format: format) }
-                next[address: 7] = stack &+ (format == 0 ? 8 : format == 7 ? 60 : 12)
-                next.statusRegister = restoredStatus
-                next.programCounter = restoredPC
+                while true {
+                    let stack = next[address: 7]
+                    let restoredStatus = try Self.readOperandWord(at: stack, memory: &memory)
+                    let restoredPC = try Self.readOperandLong(at: stack &+ 2, memory: &memory)
+                    let format = try Self.readOperandWord(at: stack &+ 6, memory: &memory) >> 12
+                    // Format 0 and 1 (four-word), 2 and 3 (six-word) frames (MC68040UM 8.4).
+                    // Format $7 (access error) restarts the faulted instruction; write-backs are not replayed.
+                    guard format <= 3 || format == 7 else { throw ExecutionError.stackFrameNotImplemented(format: format) }
+                    next[address: 7] = stack &+ (format <= 1 ? 8 : format == 7 ? 60 : 12)
+                    next.statusRegister = restoredStatus
+                    // A throwaway frame gives only SR; the frame proper is on the stack it selects.
+                    if format != 1 {
+                        next.programCounter = restoredPC
+                        break
+                    }
+                }
             } else {
                 let register = Int(opcode & 7)
                 if opcode & 8 == 0 { next.userStackPointer = self[address: register] }
@@ -1146,7 +1194,7 @@ public struct MC68040: Equatable, Sendable {
             next.programCounter = cursor
         case 33:
             // OR/SUB/CMP/EOR/AND/ADD and SUBA/CMPA/ADDA, all addressing modes (M68000PRM).
-            // DIV/MUL, ADDX/SUBX, CMPM, ABCD/SBCD, EXG and PACK/UNPK remain unsupported.
+            // DIV/MUL, ADDX/SUBX, CMPM, ABCD/SBCD, EXG and PACK/UNPK are other groups.
             let group = opcode & 0xF000
             let opmode = Int((opcode >> 6) & 7)
             let mode = Int((opcode >> 3) & 7), register = Int(opcode & 7)
@@ -1286,7 +1334,7 @@ public struct MC68040: Equatable, Sendable {
             next.programCounter = cursor
         case 36:
             // Miscellaneous subset (M68000PRM): NEGX/CLR/NEG/NOT/TST, SWAP, PEA, EXT/EXTB, MOVEM,
-            // LINK and UNLK. CHK, MOVE CCR, TAS, NBCD, MULL/DIVL, BKPT etc. remain unsupported.
+            // LINK and UNLK. CHK, MOVE CCR, TAS, NBCD, MULL/DIVL and BKPT are other groups.
             let mode = Int((opcode >> 3) & 7), register = Int(opcode & 7)
             let s = Int((opcode >> 6) & 3)
             let group = opcode & 0xFF00

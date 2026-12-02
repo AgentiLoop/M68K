@@ -109,7 +109,7 @@ import M68K
             }
         }
     }
-    for format: UInt16 in 1..<16 where ![2, 3, 7].contains(format) {
+    for format: UInt16 in 4..<16 where format != 7 {
         var cpu = exception040CPU(status: 0x3000)
         let before = cpu
         var bus = Exception040Bus()
@@ -295,8 +295,8 @@ import M68K
 }
 
 @Test func mc68040MoveToSRUnsupportedModesDoNotReadOperands() throws {
-    // Indexed modes are still outside this subset; An and mode-7 registers 5–7 are invalid.
-    for ea: UInt16 in Array(8...15) + Array(0x30...0x37) + [0x3B, 0x3D, 0x3E, 0x3F] {
+    // An and mode-7 registers 5–7 are invalid.
+    for ea: UInt16 in Array(8...15) + [0x3D, 0x3E, 0x3F] {
         var cpu = exception040CPU(status: 0x2700)
         let before = cpu
         var bus = Exception040Bus()

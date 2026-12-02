@@ -114,6 +114,8 @@ extension MC68040 {
         } else if word & 0xA000 == 0 {
             guard #available(macOS 15.0, *) else { throw FPUError.arithmeticRequiresMacOS15 }
             let encodedOperation = Int(word & 0x7F)
+            // The single- and double-rounding forms (FSADD, FDMOVE, …) are the 68040's own.
+            guard encodedOperation < 0x40 || floatingPointUnit == .onChip else { throw invalid }
             let operation: Int
             let precision: Int
             switch encodedOperation {
