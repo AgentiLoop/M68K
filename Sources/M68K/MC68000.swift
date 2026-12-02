@@ -64,6 +64,10 @@ public struct MC68000: Equatable, Sendable {
     /// error exception (vector 3, 14-byte group 0 frame). When true, `step` throws
     /// `CPUError.addressError` instead. Either way the bus never sees the access.
     public var stopsOnAddressError = false
+    /// When false (hardware behaviour), an error the bus throws that conforms to
+    /// `M68KAccessFault` (the machine asserting /BERR) takes the bus error exception (vector 2,
+    /// 14-byte group 0 frame). When true, `step` rethrows it. Other bus errors are always rethrown.
+    public var stopsOnBusError = false
     /// When false (hardware behaviour), an instruction started with SR's T bit set is followed
     /// by the trace exception. When true, `step` ends with the instruction, as the
     /// SingleStepTests sets record it.
@@ -120,7 +124,9 @@ public struct MC68000: Equatable, Sendable {
     /// Errors are host diagnostics, not hardware exception processing.
     /// Group 1/2 exceptions (TRAP, privilege violation, divide by zero, illegal, line A/F)
     /// are processed by pushing PC and SR on the supervisor stack and jumping through the
-    /// vector table. Bus errors are not modelled; see `interrupt(level:memory:)`.
+    /// vector table. A bus error (`M68KAccessFault`) takes vector 2 with the registers as they
+    /// were before the instruction; a real 68000 has by then made part of the instruction's
+    /// changes, which is why its handlers do not return to the instruction either.
     /// Trace: when SR's T bit is set as an instruction starts, the trace exception (vector 9)
     /// follows it, with the next instruction's address stacked. It also follows TRAP, TRAPV,
     /// CHK and a division by zero (stacking their handler's address), and ends STOP; it does
@@ -162,6 +168,11 @@ public struct MC68000: Equatable, Sendable {
                 try enterAddressError(accessAddress: address, write: isWrite, memory: &memory)
                 clocks += 50
                 traced = false
+            } catch let fault as any M68KAccessFault where !stopsOnBusError {
+                clocks = 0
+                try enterAddressError(accessAddress: fault.faultAddress, write: fault.faultIsWrite, vector: 2, memory: &memory)
+                clocks += 50
+                traced = false
             }
             if traced {
                 stopped = false
@@ -187,10 +198,10 @@ public struct MC68000: Equatable, Sendable {
     /// the faulting address for an odd opcode fetch, else the instruction address + 2 (real
     /// hardware stacks a value 2–10 bytes past it). A fault while writing this frame (odd SSP)
     /// would halt a real 68000; here `CPUError.addressError` is thrown. `stackedPC`, if given,
-    /// replaces the stacked PC.
+    /// replaces the stacked PC. A bus error (`vector` 2) has the same frame.
     @inlinable mutating func enterAddressError<Bus: M68KBus>(accessAddress: UInt32, write: Bool,
                                             instruction: UInt16? = nil, stackedPC: UInt32? = nil,
-                                            memory: inout Bus) throws {
+                                            vector: UInt32 = 3, memory: inout Bus) throws {
         let fetch = !write && accessAddress == programCounter
         let opcode = try instruction ?? (fetch ? 0 : memory.readAlignedWord(at: programCounter))
         let supervisor: UInt16 = status & 0x2000 != 0 ? 4 : 0
@@ -204,21 +215,24 @@ public struct MC68000: Equatable, Sendable {
         try memory.writeAlignedLong(accessAddress, at: stackPointer &+ 2)
         try memory.writeAlignedWord(special, at: stackPointer)
         next.supervisorStackPointer = stackPointer
-        next.programCounter = try memory.readAlignedLong(at: 3 * 4)
+        next.programCounter = try memory.readAlignedLong(at: vector * 4)
         self = next
     }
 
-    /// Presents an autovectored interrupt at `level` (1–7). It is accepted when the level is 7
-    /// or above the SR interrupt mask: SR and PC are stacked, the mask is raised to `level`,
-    /// STOP is ended and execution continues at vector 24 + level. Returns whether accepted.
+    /// Presents an interrupt at `level` (1–7). It is accepted when the level is 7 or above the
+    /// SR interrupt mask: SR and PC are stacked, the mask is raised to `level`, STOP is ended
+    /// and execution continues at the vector. Returns whether accepted. `vector` is the number
+    /// the interrupting device puts on the bus in the acknowledge cycle; nil is an autovector
+    /// (/VPA: 24 + level). A machine whose acknowledge cycle ends in a bus error passes 24, the
+    /// spurious interrupt, and one whose device has no vector programmed gets 15 from it.
     /// Level 7 is treated as level-sensitive here; real hardware makes it edge-triggered.
     @discardableResult
-    @inlinable public mutating func interrupt<Bus: M68KBus>(level: Int, memory: inout Bus) throws -> Bool {
+    @inlinable public mutating func interrupt<Bus: M68KBus>(level: Int, vector: UInt8? = nil, memory: inout Bus) throws -> Bool {
         guard (1...7).contains(level), level == 7 || level > Int((status >> 8) & 7) else { return false }
         var next = self
         next.stopped = false
         next.prefetchedOpcode = nil
-        try next.enterException(vector: 24 + level, returnAddress: programCounter, memory: &memory)
+        try next.enterException(vector: vector.map(Int.init) ?? 24 + level, returnAddress: programCounter, memory: &memory)
         next.status = (next.status & 0xF8FF) | UInt16(level) << 8
         self = next
         return true
@@ -461,6 +475,8 @@ public struct MC68000: Equatable, Sendable {
             var cursor = nextWord
             let target = try next.moveOperand(mode: mode, register: register, size: 1, cursor: &cursor, memory: &memory)
             let holds = conditionHolds(Int((opcode >> 8) & 15))
+            // The 68000 reads a memory destination before it writes it (the 8 + operand clocks).
+            if mode != 0 { _ = try next.read(target, size: 1, memory: &memory) }
             try next.write(holds ? 0xFF : 0, to: target, size: 1, memory: &memory)
             next.programCounter = cursor
             next.clocks += mode == 0 ? (holds ? 6 : 4) : 8 + Self.operandClocks(mode, register, size: 1)
@@ -758,6 +774,7 @@ public struct MC68000: Equatable, Sendable {
         case _ where opcode & 0xFFC0 == 0x40C0: // MOVE SR,<ea> (unprivileged on the 68000)
             guard Self.isDataAlterable(mode, register) else { throw unsupported }
             let target = try moveOperand(mode: mode, register: register, size: 2, cursor: &cursor, memory: &memory)
+            if mode != 0 { _ = try read(target, size: 2, memory: &memory) } // read before written, as CLR
             try write(UInt32(status), to: target, size: 2, memory: &memory)
             clocks += mode == 0 ? 6 : 8 + Self.operandClocks(mode, register, size: 2)
         case _ where opcode & 0xFDC0 == 0x44C0: // MOVE <ea>,CCR / MOVE <ea>,SR
@@ -782,7 +799,8 @@ public struct MC68000: Equatable, Sendable {
             let size = [1, 2, 4][Int((opcode >> 6) & 3)]
             let target = try moveOperand(mode: mode, register: register, size: size, cursor: &cursor, memory: &memory)
             switch (opcode >> 9) & 7 {
-            case 1: // CLR
+            case 1: // CLR: the 68000 reads a memory operand before clearing it (M68000PRM, CLR)
+                if mode != 0 { _ = try read(target, size: size, memory: &memory) }
                 try write(0, to: target, size: size, memory: &memory)
                 status = (status & 0xFFF0) | 0x04
             case 5: // TST
