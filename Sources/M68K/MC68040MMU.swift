@@ -99,9 +99,14 @@ public struct MC68040TranslatingBus<Base: M68KBus>: M68KBus {
     @usableFromInline var supervisor: Bool
     @usableFromInline let cache: MC68040TranslationCache.Handle
     /// The front-cache half for the current privilege level.
-    @usableFromInline let slots: UnsafeMutablePointer<MC68040TranslationCache.Slot>?
+    @usableFromInline var slots: UnsafeMutablePointer<MC68040TranslationCache.Slot>?
     @usableFromInline let pageShift: UInt32
     @usableFromInline let enabled: Bool
+    /// MC68030 translation (MC68030MMU.swift): TC, and CRP and SRP as loaded. The first two
+    /// of `transparent` are then TT0 and TT1.
+    @usableFromInline let extended: Bool
+    @usableFromInline let control: UInt32
+    @usableFromInline let extendedRoots: (cpu: UInt64, supervisor: UInt64)
 
     @inlinable init(base: UnsafeMutablePointer<Base>, cpu: MC68040, supervisor: Bool, enabled: Bool = true) {
         self.base = base
@@ -114,7 +119,10 @@ public struct MC68040TranslatingBus<Base: M68KBus>: M68KBus {
         self.supervisor = supervisor
         cache = cpu.translationCache
         slots = enabled ? cache.slots.advanced(by: supervisor ? MC68040TranslationCache.slotsPerPrivilege : 0) : nil
-        pageShift = largePages ? 13 : 12
+        extended = cpu.model == .mc68030
+        control = cpu.translationControl
+        extendedRoots = (cpu.cpuRoot, cpu.supervisorRoot)
+        pageShift = extended ? (control >> 20) & 15 : largePages ? 13 : 12
     }
 
     @inlinable func fault(_ address: UInt32, _ write: Bool) -> MC68040TranslationFault {
@@ -143,6 +151,7 @@ public struct MC68040TranslatingBus<Base: M68KBus>: M68KBus {
     }
 
     @usableFromInline @inline(never) mutating func translateSlow(_ address: UInt32, write: Bool) throws -> UInt32 {
+        if extended { return try translateSlowExtended(address, write: write) }
         let page = address >> pageShift
         let offset = address & ((1 << pageShift) - 1)
         let slot = slots.unsafelyUnwrapped.advanced(by: Int(page) & (MC68040TranslationCache.slotsPerPrivilege - 1))
@@ -231,6 +240,14 @@ public struct MC68040TranslatingBus<Base: M68KBus>: M68KBus {
     }
     @inlinable public mutating func resetDevices() { base.pointee.resetDevices() }
     @inlinable public var needsAttention: Bool { base.pointee.needsAttention }
+
+    @inlinable public mutating func selectTranslation(supervisor: Bool) -> Bool? {
+        let previous = self.supervisor
+        self.supervisor = supervisor
+        rootPointer = supervisor ? supervisorRoot : userRoot
+        if enabled { slots = cache.slots.advanced(by: supervisor ? MC68040TranslationCache.slotsPerPrivilege : 0) }
+        return previous
+    }
 
     /// PTEST (MC68040UM 3.5): searches the TTRs and, with TC.E set, the tables of the
     /// requested privilege, reading descriptors from physical memory. Returns MMUSR:

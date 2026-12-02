@@ -21,7 +21,16 @@ public protocol M68KBus {
     /// MC68040 PTEST hook: the MMU wrapper answers with an MMUSR value computed from
     /// physical memory; plain buses return nil.
     mutating func ptest(_ address: UInt32, write: Bool, supervisor: Bool) -> UInt32?
-    /// True once an access may have changed what the machine has to do between
+    /// MC68030 PTEST and PLOAD hook: the MMU wrapper searches the translation tables for
+    /// `address` in the address space of `functionCode`, through at most `levels` tables,
+    /// and answers with an MMUSR value and the address of the last descriptor it read.
+    /// `updating` sets the used and modified bits as an access would. Plain buses return nil.
+    mutating func searchTranslationTables(for address: UInt32, functionCode: UInt32, levels: Int,
+                                          write: Bool, updating: Bool) -> (status: UInt16, descriptor: UInt32)?
+    /// MOVES hook: the MMU wrapper translates the accesses that follow as supervisor or
+    /// user accesses and answers with the setting it had; plain buses return nil.
+    mutating func selectTranslation(supervisor: Bool) -> Bool?
+    /// True once
     /// instructions, such as which interrupt it presents. `MC68040.run` returns after the
     /// instruction that set it; the machine clears it. A bus that never sets it (the
     /// default) must do such work some other way, or call `step` per instruction.
@@ -31,6 +40,9 @@ public protocol M68KBus {
 extension M68KBus {
     @inlinable public mutating func resetDevices() {}
     @inlinable public mutating func ptest(_ address: UInt32, write: Bool, supervisor: Bool) -> UInt32? { nil }
+    @inlinable public mutating func searchTranslationTables(for address: UInt32, functionCode: UInt32, levels: Int,
+                                                            write: Bool, updating: Bool) -> (status: UInt16, descriptor: UInt32)? { nil }
+    @inlinable public mutating func selectTranslation(supervisor: Bool) -> Bool? { nil }
     @inlinable public var needsAttention: Bool { false }
 }
 

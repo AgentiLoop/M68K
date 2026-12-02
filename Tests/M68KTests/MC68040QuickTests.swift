@@ -37,8 +37,8 @@ private func runQuick(_ words: [UInt16], _ setup: (inout MC68040, inout TestBus)
     // DBT never decrements.
     (cpu, _) = try runQuick([0x50C9, 0xFFFE]) { cpu, _ in cpu[data: 1] = 5 }
     #expect(cpu[data: 1] == 5 && cpu.programCounter == 0x1004)
-    // Invalid: ADDQ.B to An, Scc An, TRAPcc.
-    for opcode: UInt16 in [0x5008, 0x50C8 | 0x0000, 0x50FA, 0x50FB, 0x50FC] where opcode != 0x50C8 {
+    // Invalid: ADDQ.B to An.
+    for opcode: UInt16 in [0x5008] {
         var cpu = MC68040()
         var bus = TestBus()
         bus.ram[0] = UInt8(opcode >> 8); bus.ram[1] = UInt8(truncatingIfNeeded: opcode)
