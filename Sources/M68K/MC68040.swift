@@ -389,7 +389,8 @@ public struct MC68040: Equatable, Sendable {
     /// `stopsOnAddressError`. Neither is followed by a trace exception. The address error of
     /// an MC68020/MC68030 has the bus-fault frame (as MAME's m68ki_exception_address_error
     /// stacks it), with a read of the program space in its SSW; that of the 68040 a format
-    /// $2 frame whose address field is the odd address less one. Any other error is rethrown.
+    /// $2 frame whose address field is the odd address less one. Any other error is rethrown,
+    /// and so is an address error whose own vector is odd.
     @usableFromInline mutating func takeInstructionFault<Bus: M68KBus>(_ error: any Error, memory: inout Bus) throws {
         var next = self
         switch error {
@@ -402,6 +403,10 @@ public struct MC68040: Equatable, Sendable {
                 let statusWord: UInt16 = 0x0040 | 0x0020 | (status & 0x2000 == 0 ? 2 : 6)
                 try next.enterLongFaultFrame(vector: 3, pc: programCounter, statusWord: statusWord, address: address, memory: &memory)
             }
+            // A handler at an odd address is an address error inside the processing of an
+            // address error: a double bus fault, which halts the processor. `error` goes to
+            // the host instead (the frame has been written; the registers are unchanged).
+            guard next.programCounter & 1 == 0 else { throw error }
         default:
             throw error
         }

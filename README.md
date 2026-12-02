@@ -148,8 +148,10 @@ all three (on a real MC68020 they are not).
 
 Not implemented in the 32-bit cores: instruction timing, the caches, enabled
 floating-point exception traps (`step` throws `FPUError.enabledException`),
-continuing an instruction after a bus error (RTE runs it again), the halt
-after a double bus fault, the MC68851, and CALLM/RTM.
+continuing an instruction after a bus error (RTE runs it again), the MC68851,
+and CALLM/RTM. A double bus fault halts a real processor; here its error is
+thrown to the host: a bus error while a bus-error frame is written, and an
+address error whose own vector is odd.
 
 ### Clock frequencies
 

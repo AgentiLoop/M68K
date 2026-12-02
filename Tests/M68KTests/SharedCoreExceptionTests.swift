@@ -152,3 +152,25 @@ private func throwawayFrame<CPU: StackedCPU>(_ initial: CPU) throws {
     try cpu.step(memory: &bus)
     #expect(cpu.programCounter == 0x1004)
 }
+
+@Test func anAddressErrorWithAnOddVectorIsADoubleFaultForTheHost() throws {
+    // Vector 3 is $FFFFFFFF, as in memory a ROM has filled with ones: a real processor halts.
+    var bus = TestBus()
+    put32(&bus, 0xFFFF_FFFF, 3 * 4)
+    var small = MC68030()
+    small.programCounter = 0x1001
+    small.interruptStackPointer = 0x8000
+    let before030 = small
+    #expect(throws: CPUError.addressError(address: 0x1001, isWrite: false)) { try small.step(memory: &bus) }
+    #expect(small == before030)
+    var large = MC68040()
+    large.stopsOnAddressError = false
+    large.programCounter = 0xFFFF_FFFF
+    large.interruptStackPointer = 0x8000
+    let before040 = large
+    var executed = 0
+    #expect(throws: CPUError.addressError(address: 0xFFFF_FFFF, isWrite: false)) {
+        try large.run(memory: &bus, instructions: 100, executed: &executed)
+    }
+    #expect(large == before040 && executed == 0)
+}
