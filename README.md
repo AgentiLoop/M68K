@@ -1,6 +1,6 @@
 # M68K
 
-Motorola 68000 and MC68040 CPU cores in Swift, as a Swift package (library
+Motorola 68000, MC68020, MC68030 and MC68040 CPU cores in Swift, as a Swift package (library
 `M68K`). It contains no machine-specific code: a machine supplies its memory map
 through the `M68KBus` protocol and drives the CPU one instruction at a time.
 
@@ -66,7 +66,7 @@ let clocks = try cpu.step(memory: &bus)   // one instruction, its time in CPU cl
   CPU specialized for its bus type.
 
 Not implemented in `MC68000`: the prefetch queue and the placement in time of
-bus cycles inside an instruction. The 68010, 68020 and 68030 have no cores.
+bus cycles inside an instruction. The 68010 has no core.
 
 ### MC68040 (since 1.1.0)
 
@@ -85,6 +85,64 @@ references, but are not claimed to match the FPSP bit for bit. Enabled FPU excep
 traps are not delivered to the guest: `step` throws `FPUError.enabledException`.
 A bus reports /TEA by throwing an error conforming to `M68KAccessFault`.
 See the doc comments in `Sources/M68K/MC68040*.swift` for exact limits.
+
+### MC68020 and MC68030
+
+`MC68020` and `MC68030` run the `MC68040` integer core as the earlier processors,
+with the same `reset`, `step`, `run` and `interrupt`; they are untimed too.
+
+```swift
+var cpu = MC68030(coprocessor: .mc68882)   // .none (the default), .mc68881 or .mc68882
+try cpu.reset(memory: &bus)
+try cpu.step(memory: &bus)
+```
+
+What they do differently from the 68040:
+
+- MOVEC has SFC, DFC, CACR, USP, VBR, CAAR, MSP and ISP; any other control register
+  is an illegal instruction. CACR keeps E and F on the MC68020 and WA, DBE, FD, ED,
+  IBE, FI and EI on the MC68030, which is how system software tells the three apart.
+  No cache is modelled.
+- The floating-point instructions belong to the coprocessor. Without one they take
+  the line F exception; with one they are the FPU described above, and
+  FSAVE/FRESTORE use a null frame or an idle frame of 28 bytes (MC68881) or 60 bytes
+  (MC68882). The 68040's MOVE16, CINV/CPUSH, PFLUSH and PTEST are line F.
+- A bus error (`M68KAccessFault`) or a translation fault takes vector 2 with the
+  92-byte format $B frame: SR, the faulted instruction's address, a data-fault SSW
+  and the fault address, the internal state zero. RTE from it runs the instruction
+  again; a handler that completes the bus cycle itself and expects the instruction
+  to continue is not served. RTE also accepts formats $1, $2, $9 and $A.
+- `MC68030` has the on-chip MMU: PMOVE (TC, CRP, SRP, TT0, TT1, MMUSR) with the MMU
+  configuration exception, PFLUSH/PFLUSHA, PLOAD, PTEST, table searches as TC
+  describes them (function code level, TIA–TID, short and long descriptors, limits,
+  early termination, indirect descriptors, U/M/WP/S) and the two transparent
+  translation registers. The bus does not tell instruction fetches from data
+  accesses, so function code lookups use the data space. `MC68020` has no MMU
+  (no MC68851).
+
+The instructions the MC68020 introduced that the core lacked are there for all
+three models: TRAPcc, PACK, UNPK, CMP2, CHK2, CAS, CAS2 and MOVES (which selects
+the supervisor's or the user's translation by SFC/DFC); BKPT is an illegal
+instruction. CALLM and RTM are not implemented.
+
+### Clock frequencies
+
+`M68KClock` is a CPU clock frequency with the conversions a machine needs to run
+a core at its original speed, and constants for frequencies that Macintosh,
+Amiga, NeXT, Atari, Sharp and Sega machines and arcade boards used (`.mhz7_8336`,
+`.mhz7_09379`, `.mhz7_15909`, `.mhz7_670454`, `.mhz12`, `.mhz15_6672`, `.mhz25`,
+`.mhz33`, `.mhz40`, …; `M68KClock(megahertz:)` for any other).
+
+```swift
+let clock = M68KClock.mhz7_15909                      // Amiga, NTSC
+var budget = clock.clocks(inSeconds: 1.0 / 60)       // CPU clocks in one frame
+while budget > 0 { budget -= try cpu.step(memory: &bus) }   // MC68000.step returns clocks
+
+// The untimed cores take an instruction count; the average clocks per instruction
+// is the machine's figure for its processor, caches and memory.
+let count = M68KClock.mhz25.instructions(inSeconds: 1.0 / 60, clocksPerInstruction: 2)
+try cpu030.run(memory: &bus, instructions: count, executed: &executed)
+```
 
 ## Test
 
