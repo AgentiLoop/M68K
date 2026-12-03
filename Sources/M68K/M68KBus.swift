@@ -20,7 +20,8 @@ public protocol M68KBus {
     mutating func resetDevices()
     /// CPU-space BKPT acknowledge, not a normal memory read. Return a replacement opcode
     /// for MC68020/MC68030, or nil for BERR/no responder (illegal instruction exception).
-    /// MC68040 notifies the bus but ignores the response. No bus-cycle timing is modeled.
+    /// MC68040 passes zero (its acknowledge address), ignores the response, and takes
+    /// the illegal instruction exception. No bus-cycle timing is modeled.
     mutating func acknowledgeBreakpoint(_ number: UInt8) -> UInt16?
     /// MC68040 PTEST hook: the MMU wrapper answers with an MMUSR value computed from
     /// physical memory; plain buses return nil.
