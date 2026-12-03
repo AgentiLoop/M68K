@@ -195,6 +195,7 @@ public struct MC68040: Equatable, Sendable {
         case traceNotImplemented
         case stackFrameNotImplemented(format: UInt16)
         case moduleControlNotImplemented(control: UInt16)
+        case recursiveBreakpointNotImplemented
     }
 
     /// Functional frame layout, not bus-cycle ordering or double-fault emulation.
@@ -555,7 +556,19 @@ public struct MC68040: Equatable, Sendable {
 
     /// `self` is the state before the instruction; `next` starts equal to it and receives the effects.
     @inlinable func executeInstruction<Bus: M68KBus>(into next: inout MC68040, memory: inout Bus) throws {
-        let opcode = try memory.readAlignedWord(at: programCounter)
+        var opcode = try memory.readAlignedWord(at: programCounter)
+        // M68000PM BKPT (4-53): CPU-space acknowledgement supplies the instruction
+        // word on 020/030. Extensions still come from the original instruction stream.
+        // The 040 acknowledges too, but always takes the illegal-instruction exception.
+        if opcode & 0xFFF8 == 0x4848 {
+            let replacement = memory.acknowledgeBreakpoint(UInt8(opcode & 7))
+            if model != .mc68040, let replacement {
+                guard replacement & 0xFFF8 != 0x4848 else {
+                    throw ExecutionError.recursiveBreakpointNotImplemented
+                }
+                opcode = replacement
+            }
+        }
         let base = programCounter &+ 2
         next.programCounter = base
         next.instructionException = 0
@@ -821,7 +834,7 @@ public struct MC68040: Equatable, Sendable {
             var line = [UInt32](repeating: 0, count: 4)
             for index in 0..<4 { line[index] = try memory.readLong(at: (source & ~15) &+ UInt32(index * 4)) }
             for index in 0..<4 { try memory.writeLong(line[index], at: (destination & ~15) &+ UInt32(index * 4)) }
-        case 15: // ILLEGAL, and BKPT with nothing answering the breakpoint acknowledge cycle
+        case 15: // ILLEGAL, and BKPT without replacement (or any BKPT on 68040)
             try next.enterShortException(vector: 4, savedPC: programCounter, memory: &memory)
         case 16: // Line 1010 emulator: Macintosh toolbox traps (vector 10).
             try next.enterShortException(vector: 10, savedPC: programCounter, memory: &memory)
