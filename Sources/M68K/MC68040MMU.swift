@@ -239,6 +239,9 @@ public struct MC68040TranslatingBus<Base: M68KBus>: M68KBus {
         try base.pointee.writeLong(value, at: translate(address, write: true))
     }
     @inlinable public mutating func resetDevices() { base.pointee.resetDevices() }
+    @inlinable public mutating func acknowledgeBreakpoint(_ number: UInt8) -> UInt16? {
+        base.pointee.acknowledgeBreakpoint(number)
+    }
     @inlinable public var needsAttention: Bool { base.pointee.needsAttention }
 
     @inlinable public mutating func selectTranslation(supervisor: Bool) -> Bool? {
