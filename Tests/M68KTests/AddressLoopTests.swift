@@ -1,7 +1,7 @@
 import Testing
 @testable import M68K
 
-// M68000PRM CMPA (4-77), SUBQ (4-181). Generic counted memory fill:
+// Generic counted memory fill:
 // three long postincrement stores followed by an unsigned address comparison.
 @Test func postincrementFillLoopTerminates() throws {
     for model in [MC68040.Model.mc68020, .mc68030, .mc68040] {
