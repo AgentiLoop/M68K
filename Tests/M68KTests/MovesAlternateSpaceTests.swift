@@ -1,5 +1,5 @@
 import Testing
-import M68K
+@testable import M68K
 
 /// MC68040UM 3.2.5, Table 3-2: FC 0/3/4/7 bypass translation; 1/2 and 5/6
 /// use user and supervisor data mappings. Code itself is deliberately nonidentity.
@@ -23,6 +23,38 @@ private func movesSpaceFixture() throws -> (MC68040, TestBus) {
     cpu.programCounter = 0x100
     cpu[address: 0] = 0x1000
     return (cpu, bus)
+}
+
+@Test(arguments: [UInt32(0), 3, 4, 7])
+func mc68040MovesAlternateSpaceBypassesProtection(functionCode: UInt32) throws {
+    var (cpu, bus) = try movesSpaceFixture()
+    // An otherwise write-protected transparent region; MOVES must ignore it.
+    cpu.dataTranslation0 = 0x0100_C004
+    cpu[address: 0] = 0x0100_1000
+    cpu.destinationFunctionCode = functionCode
+    cpu[data: 0] = 0xCAFE_BABE
+    try bus.writeWord(0x0E90, at: 0x8100)
+    try bus.writeWord(0x0800, at: 0x8102)
+    try cpu.step(memory: &bus)
+    #expect(cpu.programCounter == 0x104)
+    #expect(cpu.statusRegister == 0x201F)
+    #expect(try bus.readLong(at: 0x1000) == 0xCAFE_BABE)
+}
+
+@Test func mc68040MovesRestoresTranslationAfterThrownBusError() throws {
+    var (cpu, bus) = try movesSpaceFixture()
+    cpu.sourceFunctionCode = 7
+    cpu[address: 0] = 0x300000 // TestBus's unmapped physical range.
+    cpu.programCounter = 0x102 // moveSpace starts at the extension word.
+    try bus.writeWord(0, at: 0x8102)
+    try withUnsafeMutablePointer(to: &bus) { pointer in
+        var translated = MC68040TranslatingBus(base: pointer, cpu: cpu, supervisor: true)
+        #expect(throws: TestBus.Fault.unmapped(0x300000)) {
+            try cpu.moveSpace(0x0E90, instructionAddress: 0x100, memory: &translated)
+        }
+        let restored = try translated.readLong(at: 0x1000)
+        #expect(restored == 0x5678_9ABC)
+    }
 }
 
 @Test(arguments: Array(UInt32(0)...7), [false, true])
