@@ -205,7 +205,7 @@ extension MC68040 {
 
     /// CAS Dc,Du,<ea> and CAS2 Dc1:Dc2,Du1:Du2,(Rn1):(Rn2) (M68000PRM 4-67): the flags are
     /// those of CMP between the memory operand and Dc; on a match the update operand is
-    /// written, otherwise Dc receives the memory operand. CAS2 writes both or neither, and
+    /// written, otherwise Dc receives the memory operand. CAS2 updates both or neither, and
     /// when its two compare registers are the same one, that register gets the first operand.
     @usableFromInline mutating func compareAndSwap<Bus: M68KBus>(_ opcode: UInt16, instructionAddress: UInt32, memory: inout Bus) throws {
         let mode = Int((opcode >> 3) & 7), register = Int(opcode & 7)
@@ -232,6 +232,10 @@ extension MC68040 {
                 try write(self[data: Int((first >> 6) & 7)], to: .memory(address1), size: size, memory: &memory)
                 try write(self[data: Int((second >> 6) & 7)], to: .memory(address2), size: size, memory: &memory)
             } else {
+                // MC68040UM p. 7-26: failed CAS2 writes back the second read operand.
+                if model == .mc68040 {
+                    try write(value2, to: .memory(address2), size: size, memory: &memory)
+                }
                 try write(value2, to: .data(Int(second & 7)), size: size, memory: &memory)
                 try write(value1, to: .data(Int(first & 7)), size: size, memory: &memory)
             }
@@ -246,6 +250,8 @@ extension MC68040 {
             if value == compare {
                 try write(self[data: Int((word >> 6) & 7)], to: ea, size: size, memory: &memory)
             } else {
+                // MC68040UM p. 7-26: failed CAS still terminates with a write transfer.
+                if model == .mc68040 { try write(value, to: ea, size: size, memory: &memory) }
                 try write(value, to: .data(Int(word & 7)), size: size, memory: &memory)
             }
         }
