@@ -561,7 +561,7 @@ public struct MC68040: Equatable, Sendable {
         // word on 020/030. Extensions still come from the original instruction stream.
         // The 040 acknowledges too, but always takes the illegal-instruction exception.
         if opcode & 0xFFF8 == 0x4848 {
-            let replacement = memory.acknowledgeBreakpoint(UInt8(opcode & 7))
+            let replacement = memory.acknowledgeBreakpoint(model == .mc68040 ? 0 : UInt8(opcode & 7))
             if model != .mc68040, let replacement {
                 guard replacement & 0xFFF8 != 0x4848 else {
                     throw ExecutionError.recursiveBreakpointNotImplemented
