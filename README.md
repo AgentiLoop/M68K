@@ -143,13 +143,18 @@ What they do differently from the 68040:
 The instructions the MC68020 introduced that the core lacked are there for all
 three models: TRAPcc, PACK, UNPK, CMP2, CHK2, CAS, CAS2 and MOVES (which selects
 the supervisor's or the user's translation by SFC/DFC); BKPT is an illegal
-instruction. CALLM and RTM are not implemented and are illegal instructions on
-all three (on a real MC68020 they are not).
+instruction. MC68020 CALLM/RTM support type-$00 modules with option 000
+(arguments on the current stack), including the module frame, register/CCR
+restoration, argument removal and change-of-flow tracing. Invalid option/type
+fields take format error vector 14. Type-$01 access-control modules and option
+100 throw `MC68040.ExecutionError.moduleControlNotImplemented`; external
+CPU-space access-control hardware is not simulated. CALLM/RTM remain illegal
+on MC68030/MC68040. Reference: MC68020UM sections 9.7–9.8.
 
 Not implemented in the 32-bit cores: instruction timing, the caches, enabled
 floating-point exception traps (`step` throws `FPUError.enabledException`),
 continuing an instruction after a bus error (RTE runs it again), the MC68851,
-and CALLM/RTM. A double bus fault halts a real processor; here its error is
+and the CALLM/RTM configurations noted above. A double bus fault halts a real processor; here its error is
 thrown to the host: a bus error while a bus-error frame is written, and an
 address error whose own vector is odd.
 
