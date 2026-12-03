@@ -110,15 +110,29 @@ import M68K
         }
     }
     for format: UInt16 in 4..<16 where format != 7 {
-        var cpu = exception040CPU(status: 0x3000)
-        let before = cpu
-        var bus = Exception040Bus()
-        bus.putWord(0x4E73, at: cpu.programCounter)
-        bus.putWord(0, at: cpu[address: 7])
-        bus.putLong(0x1234, at: cpu[address: 7] &+ 2)
-        bus.putWord(format << 12, at: cpu[address: 7] &+ 6)
-        #expect(throws: MC68040.ExecutionError.stackFrameNotImplemented(format: format)) { try cpu.step(memory: &bus) }
-        #expect(cpu == before)
+        for mode: UInt16 in [0x2000, 0x3000, 0xA000, 0x7000] {
+            var cpu = exception040CPU(status: mode | 0x051F)
+            let before = cpu
+            let stack = cpu[address: 7]
+            var bus = Exception040Bus()
+            bus.putWord(0x4E73, at: cpu.programCounter)
+            bus.putWord(0, at: stack)
+            bus.putLong(0x1234, at: stack &+ 2)
+            bus.putWord(format << 12, at: stack &+ 6)
+            bus.putLong(0x9000_0100, at: cpu.vectorBaseRegister &+ 56)
+            try cpu.step(memory: &bus)
+            var expected = before
+            expected.statusRegister &= 0x3FFF
+            expected[address: 7] = stack &- 8
+            expected.programCounter = 0x9000_0100
+            #expect(cpu == expected)
+            #expect(bus.peek(stack &- 8, size: 2) == UInt32(before.statusRegister))
+            #expect(bus.peek(stack &- 6, size: 4) == before.programCounter)
+            #expect(bus.peek(stack &- 2, size: 2) == 56)
+            #expect(bus.peek(stack, size: 2) == 0)
+            #expect(bus.peek(stack &+ 2, size: 4) == 0x1234)
+            #expect(bus.peek(stack &+ 6, size: 2) == UInt32(format << 12))
+        }
     }
 }
 

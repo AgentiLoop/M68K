@@ -1031,7 +1031,11 @@ public struct MC68040: Equatable, Sendable {
                     let format = try Self.readOperandWord(at: stack &+ 6, memory: &memory) >> 12
                     // Format 0 and 1 (four-word), 2 and 3 (six-word) frames (MC68040UM 8.4).
                     // Format $7 (access error) restarts the faulted instruction; write-backs are not replayed.
-                    guard format <= 3 || format == 7 else { throw ExecutionError.stackFrameNotImplemented(format: format) }
+                    guard format <= 3 || format == 7 else {
+                        // MC68040UM 8.2.7: preserve the invalid frame and save the RTE PC.
+                        try next.enterShortException(vector: 14, savedPC: programCounter, memory: &memory)
+                        break
+                    }
                     next[address: 7] = stack &+ (format <= 1 ? 8 : format == 7 ? 60 : 12)
                     next.statusRegister = restoredStatus
                     // A throwaway frame gives only SR; the frame proper is on the stack it selects.
