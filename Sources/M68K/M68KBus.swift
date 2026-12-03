@@ -32,8 +32,11 @@ public protocol M68KBus {
     /// `updating` sets the used and modified bits as an access would. Plain buses return nil.
     mutating func searchTranslationTables(for address: UInt32, functionCode: UInt32, levels: Int,
                                           write: Bool, updating: Bool) -> (status: UInt16, descriptor: UInt32)?
-    /// MOVES hook: the MMU wrapper translates the accesses that follow as supervisor or
-    /// user accesses and answers with the setting it had; plain buses return nil.
+    /// Select the MOVES operand function code, returning a code that restores the prior
+    /// selection. The default preserves the legacy privilege-only hook; MMUs can override
+    /// it to implement processor-specific alternate address spaces.
+    mutating func selectFunctionCode(_ functionCode: UInt32) -> UInt32?
+    /// Select user or supervisor translation, returning the previous privilege.
     mutating func selectTranslation(supervisor: Bool) -> Bool?
     /// True once
     /// instructions, such as which interrupt it presents. `MC68040.run` returns after the
@@ -48,6 +51,9 @@ extension M68KBus {
     @inlinable public mutating func ptest(_ address: UInt32, write: Bool, supervisor: Bool) -> UInt32? { nil }
     @inlinable public mutating func searchTranslationTables(for address: UInt32, functionCode: UInt32, levels: Int,
                                                             write: Bool, updating: Bool) -> (status: UInt16, descriptor: UInt32)? { nil }
+    @inlinable public mutating func selectFunctionCode(_ functionCode: UInt32) -> UInt32? {
+        selectTranslation(supervisor: functionCode & 4 != 0).map { $0 ? 5 : 1 }
+    }
     @inlinable public mutating func selectTranslation(supervisor: Bool) -> Bool? { nil }
     @inlinable public var needsAttention: Bool { false }
 }
