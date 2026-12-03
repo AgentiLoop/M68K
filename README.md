@@ -94,7 +94,15 @@ bus cycles inside an instruction. The 68010 has no core.
 `MC68040` is a functional (untimed) 68040 core with the same `reset`, `step`
 and `interrupt` shape; `step` returns no clock count. An interrupt taken with
 the M bit set leaves its frame on the master stack and a throwaway frame on
-the interrupt stack, and RTE returns through both. `MC68040()` throws
+the interrupt stack, and RTE returns through both. Invalid RTE frame formats take
+format-error vector 14 with a format-$0 frame below the untouched invalid frame,
+saving the address of RTE. Tests cover invalid format codes, ISP/MSP, trace suppression,
+handler repair/retry and host bus-fault rollback. This completes missing behavior of
+an existing instruction, not a new opcode. Reference: NXP-hosted MC68040UM sections
+8.2.7, 8.4.1, 8.4.5 and 8.4.6 (pages 8-11, 8-21, 8-23 and 8-28). Format $4 belongs
+to derivatives, not MC68040. `ExecutionError.stackFrameNotImplemented` is retained
+for source compatibility but is no longer thrown for invalid RTE formats. The 228
+package tests passed after this change. `MC68040()` throws
 `CPUError.unsupportedInstruction` and `CPUError.addressError` to the host for
 an unassigned opcode and an odd instruction address; with
 `stopsOnIllegalInstruction` and `stopsOnAddressError` set to false it takes
