@@ -135,6 +135,65 @@ import M68K
         }
     }
 }
+@Test func mc68040RTEFormatErrorHandlerCanRepairAndRetry() throws {
+    for mode: UInt16 in [0x2000, 0x3000] {
+        var cpu = exception040CPU(status: mode | 0x001F)
+        let before = cpu
+        let stack = cpu[address: 7]
+        var bus = Exception040Bus()
+        bus.putWord(0x4E73, at: before.programCounter)
+        bus.putLong(0x9000_0100, at: before.vectorBaseRegister &+ 56)
+        bus.putWord(0x4E73, at: 0x9000_0100)
+        bus.putWord(0x0015, at: stack)
+        bus.putLong(0x1234, at: stack &+ 2)
+        bus.putWord(0x4000, at: stack &+ 6)
+        try cpu.step(memory: &bus)
+        // Model the handler repairing the original frame, then execute its RTE.
+        bus.putWord(0, at: stack &+ 6)
+        try cpu.step(memory: &bus)
+        #expect(cpu == before)
+        try cpu.step(memory: &bus)
+        var expected = before
+        expected[address: 7] = stack &+ 8
+        expected.statusRegister = 0x0015
+        expected.programCounter = 0x1234
+        #expect(cpu == expected)
+    }
+}
+
+@Test func mc68040RTEFormatErrorBusFaultsPreserveCPUAndPriorWrites() throws {
+    for mode: UInt16 in [0x2000, 0x3000] {
+        var initial = exception040CPU(status: mode)
+        initial[address: 7] = 0x8123_4500
+        var setup = Exception040Bus()
+        setup.putWord(0x4E73, at: initial.programCounter)
+        setup.putLong(0x9000_0100, at: initial.vectorBaseRegister &+ 56)
+        setup.putWord(0, at: initial[address: 7])
+        setup.putLong(0x1234, at: initial[address: 7] &+ 2)
+        setup.putWord(0xF000, at: initial[address: 7] &+ 6)
+        var successful = initial
+        var reference = setup
+        try successful.step(memory: &reference)
+        for fail in 1...reference.accesses.count {
+            var cpu = initial
+            var bus = setup
+            bus.failOnAccess = fail
+            #expect(throws: Exception040Bus.Fault.access) { try cpu.step(memory: &bus) }
+            #expect(cpu == initial)
+            #expect(bus.accesses.count == fail)
+            var expectedBytes = setup.bytes
+            for access in reference.accesses.prefix(fail - 1) where access.write {
+                for byte in 0..<access.size {
+                    let address = access.address &+ UInt32(byte)
+                    expectedBytes[address] = reference.bytes[address]
+                }
+            }
+            #expect(bus.bytes == expectedBytes)
+        }
+    }
+}
+
+
 
 @Test func mc68040NestedTrapReturnsThroughBothFrames() throws {
     var cpu = exception040CPU(status: 0x1015)
