@@ -749,7 +749,7 @@ public struct MC68040: Equatable, Sendable {
             if restore {
                 let header = try Self.readOperandLong(at: address, memory: &memory)
                 switch header >> 16 {
-                case 0:
+                case _ where header >> 24 == 0: // Null-frame size byte is undefined (MC68040UM Fig. 9-10b).
                     next.fpRegisters = FPRegisterFile()
                     next.floatingPointControl = 0
                     next.floatingPointStatus = 0
