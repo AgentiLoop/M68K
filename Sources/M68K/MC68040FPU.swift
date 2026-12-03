@@ -241,6 +241,8 @@ extension MC68040 {
     /// FPU conditional predicate 0–31 on the FPSR condition codes; truth table as MAME
     /// m68kfpu.cpp test_condition. Predicates 16–31 signal BSUN when the codes are unordered.
     @usableFromInline mutating func floatingPointConditionHolds(_ predicate: Int) throws -> Bool {
+        // MC68040UM 9.8: only the on-chip FPU preserves null state for conditionals.
+        if floatingPointUnit == .mc68881 || floatingPointUnit == .mc68882 { floatingPointNull = false }
         let n = floatingPointStatus & 0x0800_0000 != 0, z = floatingPointStatus & 0x0400_0000 != 0
         let nan = floatingPointStatus & 0x0100_0000 != 0
         if predicate & 0x10 != 0 && nan {
