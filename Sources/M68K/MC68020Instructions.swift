@@ -259,8 +259,8 @@ extension MC68040 {
     }
 
     /// MOVES Rn,<ea> and MOVES <ea>,Rn (M68000PRM 6-22; privileged): the operand is accessed
-    /// in the address space DFC or SFC names. The bus has no function code lines, so what
-    /// the code selects is the translation: the supervisor's (bit 2 set) or the user's.
+    /// in the address space DFC or SFC names. The bus hook selects the operand space,
+    /// including the MC68040's untranslated alternate spaces (MC68040UM 3.2.5).
     /// The extension words and any memory indirection use the current space. An address
     /// register receives a byte or word sign-extended. No flags.
     @usableFromInline mutating func moveSpace<Bus: M68KBus>(_ opcode: UInt16, instructionAddress: UInt32, memory: inout Bus) throws {
@@ -279,8 +279,8 @@ extension MC68040 {
         let general = Int((word >> 12) & 7)
         let store = word & 0x0800 != 0
         let functionCode = store ? destinationFunctionCode : sourceFunctionCode
-        let previous = memory.selectTranslation(supervisor: functionCode & 4 != 0)
-        defer { if let previous { _ = memory.selectTranslation(supervisor: previous) } }
+        let previous = memory.selectFunctionCode(functionCode)
+        defer { if let previous { _ = memory.selectFunctionCode(previous) } }
         if store {
             let value = word & 0x8000 != 0 ? self[address: general] : self[data: general]
             try write(value, to: ea, size: size, memory: &memory)
