@@ -18,8 +18,8 @@ private func get32(_ bus: TestBus, _ address: Int) -> UInt32 {
 }
 
 @Test func mc68020TakesIllegalInstructionAndAddressErrorExceptions() throws {
-    // $4AFA is unassigned, $06D0 is CALLM (not implemented): vector 4, the opcode's address stacked.
-    for opcode: UInt16 in [0x4AFA, 0x06D0] {
+    // $4AFA is unassigned, $06D8 uses an invalid CALLM EA: vector 4, opcode address stacked.
+    for opcode: UInt16 in [0x4AFA, 0x06D8] {
         var bus = TestBus()
         put16(&bus, [opcode, 0x0000], at: 0x1000)
         put32(&bus, 0x2000, 4 * 4)

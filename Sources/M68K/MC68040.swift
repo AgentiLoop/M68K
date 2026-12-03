@@ -194,6 +194,7 @@ public struct MC68040: Equatable, Sendable {
         case transparentTranslationProtectionNotImplemented
         case traceNotImplemented
         case stackFrameNotImplemented(format: UInt16)
+        case moduleControlNotImplemented(control: UInt16)
     }
 
     /// Functional frame layout, not bus-cycle ordering or double-fault emulation.
@@ -525,6 +526,7 @@ public struct MC68040: Equatable, Sendable {
             let storage = UnsafeMutablePointer<UInt8>.allocate(capacity: 65_536)
             for opcode in 0...UInt16.max {
                 var group = MC68040.decodeClass(opcode)
+                if model == .mc68020 && opcode & 0xFFC0 == 0x06C0 { group = 48 }
                 if opcode >= 0xF000 {
                     switch group {
                     case 6, 7, 8: if !floatingPoint { group = 40 }
@@ -1549,6 +1551,8 @@ public struct MC68040: Equatable, Sendable {
             try next.compareAndSwap(opcode, instructionAddress: programCounter, memory: &memory)
         case 47:
             try next.moveSpace(opcode, instructionAddress: programCounter, memory: &memory)
+        case 48:
+            try next.moduleCallReturn(opcode, instructionAddress: programCounter, memory: &memory)
         default:
             throw CPUError.unsupportedInstruction(opcode: opcode, address: programCounter)
         }
@@ -1575,8 +1579,69 @@ public struct MC68040: Equatable, Sendable {
         case 0xF280...0xF2FF: return next.programCounter != base &+ (opcode & 0x40 == 0 ? 2 : 4) // FBcc
         case 0xF248...0xF24F: return next.programCounter != base &+ 4 // FDBcc
         case 0x4E73, 0x4E74, 0x4E75, 0x4E77, 0x007C, 0x027C, 0x0A7C: return true // RTE RTD RTS RTR, xxxI #,SR
+        case _ where model == .mc68020 && opcode & 0xFFC0 == 0x06C0: return true // CALLM/RTM
         case _ where opcode & 0xFF80 == 0x4E80 || opcode & 0xFFC0 == 0x46C0: return true // JSR/JMP, MOVE to SR
         default: return false
+        }
+    }
+
+    /// MC68020UM 9.7–9.8: type $00 modules, option 000 (arguments on the current stack).
+    /// Type $01 requires an external CPU-space access-control interface, not a memory alias.
+    @usableFromInline mutating func moduleCallReturn<Bus: M68KBus>(_ opcode: UInt16, instructionAddress: UInt32,
+                                                                  memory: inout Bus) throws {
+        let mode = Int((opcode >> 3) & 7), register = Int(opcode & 7)
+        let returning = mode < 2
+        var cursor = programCounter
+        var argumentCount: UInt16 = 0
+        let address: UInt32
+        if returning {
+            address = self[address: 7]
+        } else {
+            guard mode == 2 || mode == 5 || mode == 6 || (mode == 7 && register <= 3) else {
+                throw CPUError.unsupportedInstruction(opcode: opcode, address: instructionAddress)
+            }
+            argumentCount = try memory.readAlignedWord(at: cursor) & 0xFF
+            cursor &+= 2
+            guard case .memory(let resolved) = try operand(mode: mode, register: register, size: 4,
+                                                          cursor: &cursor, opcode: opcode, memory: &memory) else {
+                throw CPUError.unsupportedInstruction(opcode: opcode, address: instructionAddress)
+            }
+            address = resolved
+        }
+        let control = try Self.readOperandWord(at: address, memory: &memory)
+        let option = control >> 13, type = (control >> 8) & 0x1F
+        guard (option == 0 || option == 4) && type <= 1 else {
+            try enterShortException(vector: 14, savedPC: instructionAddress, memory: &memory)
+            return
+        }
+        guard option == 0 && type == 0 else {
+            throw ExecutionError.moduleControlNotImplemented(control: control)
+        }
+        if returning {
+            let condition = try Self.readOperandWord(at: address &+ 2, memory: &memory)
+            argumentCount = try Self.readOperandWord(at: address &+ 4, memory: &memory) & 0xFF
+            let pc = try Self.readOperandLong(at: address &+ 12, memory: &memory)
+            let data = try Self.readOperandLong(at: address &+ 16, memory: &memory)
+            if mode == 0 { self[data: register] = data } else { self[address: register] = data }
+            self[address: 7] = address &+ 24 &+ UInt32(argumentCount)
+            status = (status & 0xFF00) | (condition & 0x1F)
+            programCounter = pc
+        } else {
+            let entry = try Self.readOperandLong(at: address &+ 4, memory: &memory)
+            let data = try Self.readOperandLong(at: address &+ 8, memory: &memory)
+            let word = try memory.readAlignedWord(at: entry)
+            let general = Int((word >> 12) & 7)
+            let saved = word & 0x8000 == 0 ? self[data: general] : self[address: general]
+            let stack = self[address: 7] &- 24
+            try Self.writeOperandWord(control & 0xFF00, at: stack, memory: &memory)
+            try Self.writeOperandWord(status & 0x1F, at: stack &+ 2, memory: &memory)
+            try Self.writeOperandWord(argumentCount, at: stack &+ 4, memory: &memory)
+            try Self.writeOperandLong(address, at: stack &+ 8, memory: &memory)
+            try Self.writeOperandLong(cursor, at: stack &+ 12, memory: &memory)
+            try Self.writeOperandLong(saved, at: stack &+ 16, memory: &memory)
+            if word & 0x8000 == 0 { self[data: general] = data } else { self[address: general] = data }
+            self[address: 7] = stack
+            programCounter = entry &+ 2
         }
     }
 
