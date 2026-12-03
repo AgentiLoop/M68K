@@ -570,6 +570,7 @@ public struct MC68040: Equatable, Sendable {
             }
         }
         let base = programCounter &+ 2
+        var floatingBranchTaken = false
         next.programCounter = base
         next.instructionException = 0
         // One table load and an indexed jump: `decodeClass` holds the patterns, in the order
@@ -727,7 +728,8 @@ public struct MC68040: Equatable, Sendable {
                 displacement = UInt32(high) << 16 | UInt32(low)
                 next.programCounter = base &+ 4
             }
-            if try next.floatingPointConditionHolds(Int(opcode & 0x1F)) { next.programCounter = base &+ displacement }
+            floatingBranchTaken = try next.floatingPointConditionHolds(Int(opcode & 0x1F))
+            if floatingBranchTaken { next.programCounter = base &+ displacement }
         case 9:
             // MC68040UM 9.7.1: four-byte null/idle frames, supervisor only.
             let restore = opcode & 0x40 != 0
@@ -1573,7 +1575,7 @@ public struct MC68040: Equatable, Sendable {
         default:
             throw CPUError.unsupportedInstruction(opcode: opcode, address: programCounter)
         }
-        next.tracePending = traces(opcode, base: base, after: next)
+        next.tracePending = traces(opcode, base: base, after: next, floatingBranchTaken: floatingBranchTaken)
     }
 
     /// Whether the instruction just executed from this (pre-instruction) state is followed
@@ -1581,13 +1583,17 @@ public struct MC68040: Equatable, Sendable {
     /// jumps, calls, returns and SR writes. An instruction that took an exception is traced
     /// only for TRAP #n, TRAPV, CHK and divide by zero (as on the MC68000 core); other
     /// exceptions (privilege, line A/F, illegal) are not. Instruction-level approximation.
-    @inlinable @inline(__always) func traces(_ opcode: UInt16, base: UInt32, after next: MC68040) -> Bool {
+    @inlinable @inline(__always) func traces(_ opcode: UInt16, base: UInt32, after next: MC68040, floatingBranchTaken: Bool = false) -> Bool {
         let mode = status & 0xC000
         guard mode != 0 else { return false }
         let vector = next.instructionException
         if vector != 0 { return (32...47).contains(vector) || (5...7).contains(vector) }
         if mode & 0x8000 != 0 { return true }
         if model == .mc68040 {
+            // MC68040UM 8.2.6: FBcc traces when taken, even to fall-through;
+            // FDBcc always traces, including a true predicate or expired counter.
+            if (0xF280...0xF2FF).contains(opcode) { return floatingBranchTaken }
+            if (0xF248...0xF24F).contains(opcode) { return true }
             // MC68040UM 8.2.6: integer synchronization also triggers T0 tracing.
             switch Self.decodeClass(opcode) {
             case 10, 11, 12, 17, 30, 31, 46, 47:
