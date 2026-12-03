@@ -18,6 +18,10 @@ public protocol M68KBus {
     /// power-on state. The CPU itself and the contents of memory are not affected. The
     /// default does nothing.
     mutating func resetDevices()
+    /// CPU-space BKPT acknowledge, not a normal memory read. Return a replacement opcode
+    /// for MC68020/MC68030, or nil for BERR/no responder (illegal instruction exception).
+    /// MC68040 notifies the bus but ignores the response. No bus-cycle timing is modeled.
+    mutating func acknowledgeBreakpoint(_ number: UInt8) -> UInt16?
     /// MC68040 PTEST hook: the MMU wrapper answers with an MMUSR value computed from
     /// physical memory; plain buses return nil.
     mutating func ptest(_ address: UInt32, write: Bool, supervisor: Bool) -> UInt32?
@@ -39,6 +43,7 @@ public protocol M68KBus {
 
 extension M68KBus {
     @inlinable public mutating func resetDevices() {}
+    @inlinable public mutating func acknowledgeBreakpoint(_ number: UInt8) -> UInt16? { nil }
     @inlinable public mutating func ptest(_ address: UInt32, write: Bool, supervisor: Bool) -> UInt32? { nil }
     @inlinable public mutating func searchTranslationTables(for address: UInt32, functionCode: UInt32, levels: Int,
                                                             write: Bool, updating: Bool) -> (status: UInt16, descriptor: UInt32)? { nil }
