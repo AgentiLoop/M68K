@@ -1587,6 +1587,15 @@ public struct MC68040: Equatable, Sendable {
         let vector = next.instructionException
         if vector != 0 { return (32...47).contains(vector) || (5...7).contains(vector) }
         if mode & 0x8000 != 0 { return true }
+        if model == .mc68040 {
+            // MC68040UM 8.2.6: integer synchronization also triggers T0 tracing.
+            switch Self.decodeClass(opcode) {
+            case 10, 11, 12, 17, 30, 31, 46, 47:
+                return true // NOP, PTEST, PFLUSH, STOP, MOVEC, CINV/CPUSH, CAS/CAS2, MOVES
+            default: break
+            }
+            if (0x4E60...0x4E6F).contains(opcode) { return true } // MOVE USP
+        }
         switch opcode {
         case 0x6000...0x6FFF:
             // Taken branches trace even when their target equals fall-through.
