@@ -484,9 +484,9 @@ private struct Execution040Bus: M68KBus {
 
 /// Trace (MC68040UM 8.4.2): format $2 frame on vector 9 after the traced instruction.
 @Test func mc68040TraceTakesFormat2Exception() throws {
-    // T1 traces a NOP; T0 traces BRA but not NOP or an untaken BNE.
+    // T1 traces a NOP; T0 traces NOP and BRA but not an untaken BNE (8.2.6).
     for (status, opcode, traced): (UInt16, UInt16, Bool) in [
-        (0xA700, 0x4E71, true), (0x6700, 0x4E71, false), (0x6700, 0x6004, true),
+        (0xA700, 0x4E71, true), (0x6700, 0x4E71, true), (0x6700, 0x6004, true),
         (0x6704, 0x6604, false), (0x6700, 0x6604, true), (0x2700, 0x6004, false),
     ] {
         var bus = Execution040Bus()
