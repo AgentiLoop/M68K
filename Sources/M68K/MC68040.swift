@@ -67,7 +67,7 @@ public struct MC68040: Equatable, Sendable {
     /// User and supervisor root pointers (MC68040UM 3.1.1); 512-byte aligned.
     public var userRootPointer: UInt32 = 0 { didSet { userRootPointer &= 0xFFFF_FE00; translationCache.cache.flush() } }
     public var supervisorRootPointer: UInt32 = 0 { didSet { supervisorRootPointer &= 0xFFFF_FE00; translationCache.cache.flush() } }
-    /// MMU status register; PTEST is not implemented, so only MOVEC changes it.
+    /// MMU status register, set by PTESTR/PTESTW (MC68040UM 3.5) and by MOVEC.
     public var mmuStatusRegister: UInt32 = 0
     /// Source/destination function code registers (3 bits), used by MOVES and PTEST.
     public var sourceFunctionCode: UInt32 = 0 { didSet { sourceFunctionCode &= 7 } }
