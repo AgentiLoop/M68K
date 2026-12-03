@@ -72,6 +72,19 @@ let clocks = try cpu.step(memory: &bus)   // one instruction, its time in CPU cl
   68000 does; a device register sees both accesses.
 - The members are `@inlinable`, so a release build of the client compiles the
   CPU specialized for its bus type.
+- `M68KBus.acknowledgeBreakpoint(_:)` models a CPU-space BKPT acknowledgement,
+  separate from memory reads and forwarded through the MMU bus. Its default `nil`
+  response takes the illegal-instruction exception. MC68020/MC68030 pass the encoded
+  number (0–7) and execute a returned opcode using extensions from the original
+  instruction stream, without patching code memory. MC68040 passes zero, ignores
+  the response and takes the illegal-instruction exception; MC68000 does not call
+  the hook. A replacement BKPT throws `recursiveBreakpointNotImplemented` rather
+  than attempting nested acknowledgement. This is functional behavior, not bus-cycle
+  timing. References: Motorola M68000PM, BKPT, page 4-53; MC68040UM section 7.5.2,
+  page 7-35 (NXP-hosted manuals). Seven breakpoint tests cover replacement execution,
+  tracing, exceptions, model differences and MMU forwarding; all 223 tests passed.
+
+
 
 Not implemented in `MC68000`: the prefetch queue and the placement in time of
 bus cycles inside an instruction. The 68010 has no core.
