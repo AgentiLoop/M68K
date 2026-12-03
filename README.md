@@ -119,6 +119,12 @@ are rounded from a 128-bit working value and tested against correctly rounded
 references, but are not claimed to match the FPSP bit for bit. Enabled FPU exception
 traps are not delivered to the guest: `step` throws `FPUError.enabledException`.
 A bus reports /TEA by throwing an error conforming to `M68KAccessFault`.
+The format $7 SSW sets ATC for a translation fault and leaves it clear for a bus
+error, and its TM names the space that faulted, so a MOVES through SFC/DFC into
+user space reports user data while S is set (MC68040UM 8.4.6.2, Table 3-2). SIZE
+is always byte; a bus error reports the privilege level in SR and the address the
+bus put in its fault. MOVES function codes 0, 3, 4 and 7 are translated like
+supervisor or user data instead of bypassing translation.
 See the doc comments in `Sources/M68K/MC68040*.swift` for exact limits.
 
 ### MC68020 and MC68030

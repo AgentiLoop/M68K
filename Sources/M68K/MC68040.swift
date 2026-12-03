@@ -273,7 +273,8 @@ public struct MC68040: Equatable, Sendable {
         } catch let fault as M68KAccessFault {
             try takeAccessFault(address: fault.faultAddress, write: fault.faultIsWrite, pc: instructionAddress, memory: &memory)
         } catch let fault as MC68040TranslationFault {
-            try takeAccessFault(address: fault.address, write: fault.isWrite, pc: instructionAddress, memory: &memory)
+            try takeAccessFault(address: fault.address, write: fault.isWrite, pc: instructionAddress, memory: &memory,
+                                translationSupervisor: fault.supervisor)
         }
     }
 
@@ -322,7 +323,8 @@ public struct MC68040: Equatable, Sendable {
                 executed += 1
                 return
             } catch let fault as MC68040TranslationFault {
-                try takeAccessFault(address: fault.address, write: fault.isWrite, pc: instructionAddress, memory: &memory)
+                try takeAccessFault(address: fault.address, write: fault.isWrite, pc: instructionAddress, memory: &memory,
+                                    translationSupervisor: fault.supervisor)
                 executed += 1
                 return
             }
@@ -340,7 +342,9 @@ public struct MC68040: Equatable, Sendable {
         }
     }
 
-    @inlinable mutating func takeAccessFault<Bus: M68KBus>(address: UInt32, write: Bool, pc: UInt32, memory: inout Bus) throws {
+    /// `translationSupervisor` is the space a translation fault searched, nil for a bus error.
+    @inlinable mutating func takeAccessFault<Bus: M68KBus>(address: UInt32, write: Bool, pc: UInt32, memory: inout Bus,
+                                                          translationSupervisor: Bool? = nil) throws {
         let user = status & 0x2000 == 0
         try translated(memory: &memory, supervisor: true) { cpu, bus in
             if cpu.model != .mc68040 {
@@ -357,8 +361,12 @@ public struct MC68040: Equatable, Sendable {
             try Self.writeOperandLong(pc, at: stack &+ 2, memory: &bus)
             try Self.writeOperandWord(0x7008, at: stack &+ 6, memory: &bus)
             try Self.writeOperandLong(address, at: stack &+ 8, memory: &bus)
-            // SSW: RW (bit 8) for reads, SIZE byte (01), TT normal, TM user/supervisor data.
-            let ssw: UInt16 = (write ? 0 : 0x0100) | 0x0020 | (user ? 1 : 5)
+            // SSW (MC68040UM 8.4.6.2): ATC (bit 10) for a translation fault and clear for a bus
+            // error, RW (bit 8) for reads, SIZE byte (01), TT normal, TM user/supervisor data.
+            // A translation fault names the space it searched: MOVES takes that from SFC/DFC
+            // (Table 3-2), not from S in SR. A bus error still reports the privilege level.
+            let userSpace = translationSupervisor.map { !$0 } ?? user
+            let ssw: UInt16 = (translationSupervisor == nil ? 0 : 0x0400) | (write ? 0 : 0x0100) | 0x0020 | (userSpace ? 1 : 5)
             try Self.writeOperandWord(ssw, at: stack &+ 12, memory: &bus)
             try Self.writeOperandLong(address, at: stack &+ 20, memory: &bus)
             cpu.programCounter = try Self.readOperandLong(at: cpu.vectorBaseRegister &+ 8, memory: &bus)
