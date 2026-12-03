@@ -1589,10 +1589,12 @@ public struct MC68040: Equatable, Sendable {
         if mode & 0x8000 != 0 { return true }
         switch opcode {
         case 0x6000...0x6FFF:
-            let short = opcode & 0xFF
-            let fallThrough = base &+ (short == 0 ? 2 : short == 0xFF ? 4 : 0)
-            return opcode & 0xFE00 == 0x6000 || next.programCounter != fallThrough // BRA/BSR always
-        case _ where opcode & 0xF0F8 == 0x50C8: return next.programCounter != base &+ 2 // DBcc
+            // Taken branches trace even when their target equals fall-through.
+            let condition = Int((opcode >> 8) & 15)
+            return condition <= 1 || conditionHolds(condition) // BRA/BSR always
+        case _ where opcode & 0xF0F8 == 0x50C8:
+            return !conditionHolds(Int((opcode >> 8) & 15))
+                && self[data: Int(opcode & 7)] & 0xFFFF != 0 // DBcc before decrement
         case 0xF280...0xF2FF: return next.programCounter != base &+ (opcode & 0x40 == 0 ? 2 : 4) // FBcc
         case 0xF248...0xF24F: return next.programCounter != base &+ 4 // FDBcc
         case 0x4E73, 0x4E74, 0x4E75, 0x4E77, 0x007C, 0x027C, 0x0A7C: return true // RTE RTD RTS RTR, xxxI #,SR
