@@ -97,6 +97,7 @@ public struct MC68040TranslatingBus<Base: M68KBus>: M68KBus {
     @usableFromInline let supervisorRoot: UInt32
     @usableFromInline let largePages: Bool
     @usableFromInline var supervisor: Bool
+    @usableFromInline var alternateFunctionCode: UInt32?
     @usableFromInline let cache: MC68040TranslationCache.Handle
     /// The front-cache half for the current privilege level.
     @usableFromInline var slots: UnsafeMutablePointer<MC68040TranslationCache.Slot>?
@@ -141,7 +142,7 @@ public struct MC68040TranslatingBus<Base: M68KBus>: M68KBus {
     /// Logical to physical. The front cache answers repeated accesses to a page; the slow
     /// path applies the transparent translation registers, then the page tables.
     @inlinable @inline(__always) mutating func translate(_ address: UInt32, write: Bool) throws -> UInt32 {
-        guard enabled else { return address }
+        guard enabled && alternateFunctionCode == nil else { return address }
         let page = address >> pageShift
         let slot = slots.unsafelyUnwrapped.advanced(by: Int(page) & (MC68040TranslationCache.slotsPerPrivilege - 1))
         if slot.pointee.tag == page &+ 1 && (!write || slot.pointee.writeReady) {
@@ -243,6 +244,16 @@ public struct MC68040TranslatingBus<Base: M68KBus>: M68KBus {
         base.pointee.acknowledgeBreakpoint(number)
     }
     @inlinable public var needsAttention: Bool { base.pointee.needsAttention }
+
+    /// MC68040UM 3.2.5/Table 3-2: alternate spaces bypass both TTRs and tables.
+    /// The MC68030 retains its existing privilege-based translation behavior.
+    @inlinable public mutating func selectFunctionCode(_ functionCode: UInt32) -> UInt32? {
+        let previous = alternateFunctionCode ?? (supervisor ? 5 : 1)
+        _ = selectTranslation(supervisor: functionCode & 4 != 0)
+        let code = functionCode & 7
+        alternateFunctionCode = !extended && (code & 3 == 0 || code & 3 == 3) ? code : nil
+        return previous
+    }
 
     @inlinable public mutating func selectTranslation(supervisor: Bool) -> Bool? {
         let previous = self.supervisor
