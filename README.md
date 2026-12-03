@@ -123,8 +123,18 @@ The format $7 SSW sets ATC for a translation fault and leaves it clear for a bus
 error, and its TM names the space that faulted, so a MOVES through SFC/DFC into
 user space reports user data while S is set (MC68040UM 8.4.6.2, Table 3-2). SIZE
 is always byte; a bus error reports the privilege level in SR and the address the
-bus put in its fault. MOVES function codes 0, 3, 4 and 7 are translated like
-supervisor or user data instead of bypassing translation.
+bus put in its fault. MOVES function codes 0, 3, 4 and 7 now bypass the ATC,
+transparent translation and page tables (MC68040UM 3.2.5, page 3-22, Table 3-2).
+Function codes 1/2 and 5/6 retain user/supervisor data translation. The operand
+selection is restored on success and thrown errors; extension words and effective
+address indirection remain in the current space. The new `selectFunctionCode`
+bus hook defaults to the existing privilege-only hook for compatibility, and the
+MC68030 wrapper retains its existing behavior. External TT/TM signal routing and
+alternate-space bus-error SSW fields are not implemented by this change.
+`MovesAlternateSpaceTests.swift` covers all eight codes, byte/word/long transfers,
+reads/writes, step/run, warm ATC entries, descriptor history, protected TTR bypass
+and restoration after errors. The first regression recorded 132 issues before
+the fix; all 249 package tests pass afterward.
 See the doc comments in `Sources/M68K/MC68040*.swift` for exact limits.
 
 ### MC68020 and MC68030
