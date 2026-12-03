@@ -33,7 +33,7 @@ private struct CASBus: M68KBus {
     }
 }
 
-// MC68040UM 7.4.2, p. 7-26: failed CAS writes back its read operand;
+// MC68040UM 7.4.5, p. 7-26: failed CAS writes back its read operand;
 // failed CAS2 writes back the second operand read. Earlier CPUs do neither.
 @Test func casFailureWritebackByModelAndSize() throws {
     for model: MC68040.Model in [.mc68020, .mc68030, .mc68040] {
