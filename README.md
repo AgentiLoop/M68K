@@ -226,14 +226,14 @@ swift test
 candidate extension words. It lists the opcodes the core leaves unassigned, meaning
 every attempt throws `CPUError.unsupportedInstruction`. Given a `table68k` file, it
 also prints the opcodes that the table lists for that CPU but the core leaves
-unassigned. `table68k` is the opcode table of the UAE family of emulators (such as
-WinUAE) and is not part of this repository.
+unassigned. A `table68k` file is an opcode table in text form, one instruction bit
+pattern a line with the CPU level it needs; none is part of this repository.
 
 ```sh
 swift run -c release M68KOpcodeSweep --cpu 68040 path/to/table68k
 ```
 
-Result on December 3, 2026, against a UAE-family `table68k`:
+Result on December 3, 2026, against one such table:
 
 | CPU | Unassigned opcodes | Listed in the table but unassigned |
 | --- | --- | --- |

@@ -9,8 +9,8 @@ import M68K
 //
 //   swift run -c release M68KOpcodeSweep [--cpu 68000|68020|68030|68040] [table68k]
 //
-// With a `table68k` file (the opcode table of the UAE family of emulators, for example
-// WinUAE's src/cpu/table68k; not part of this repository) the opcodes the
+// With a `table68k` file (an opcode table in text form, one instruction bit pattern a
+// line with the CPU level it needs; not part of this repository) the opcodes the
 // table lists for the CPU but this core leaves unassigned are printed by mnemonic. The
 // table is another emulator's reading of the manuals, so a difference is a question for
 // the Motorola manuals, not a verdict. A table entry is taken as valid for the CPU when
