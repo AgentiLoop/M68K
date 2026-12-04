@@ -1,8 +1,8 @@
-# quadra-live-audio
+# fpu-branch-trace
 
-- [ ] 1. Validate and commit M68K dispatch allocation fixes.
-- [ ] 2. Batch Quadra execution and validate normal-speed audio scheduling with live guest measurements.
-- [ ] 3. Run guest regressions, commit the display fix, and launch the updated emulator.
+- [✅] 1. Reproduce missing floating-point branch trace behavior in M68K.
+- [✅] 2. Implement generic correction, verify and commit M68K tests and source.
+- [✅] 3. Run MacXT regression tests and record remaining boot work.
 
 ---
-*Status: 3 steps pending*
+*Status: 3 done, 0 in progress, 0 failed, 0 pending*
