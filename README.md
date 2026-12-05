@@ -473,4 +473,4 @@ has no bus-error exception: an error thrown by the bus is rethrown from `step`.
 
 ## License
 
-M68K is released under the MIT License; see [LICENSE](LICENSE).
+M68K is released under the MIT License; see [LICENSE](LICENSE). Created by Todd Bruss
