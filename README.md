@@ -8,8 +8,9 @@ Used by:
 
 - [MacMiga](https://github.com/AgentiLoop/MacMiga), an Amiga 500 emulator for
   macOS (`MC68000`).
-- [MacClassic](https://github.com/AgentiLoop/MacClassic), a Macintosh Classic
+- [Macxine](https://github.com/AgentiLoop/Macxine), a Macintosh Classic
   (`MC68000`) and experimental Quadra 700 (`MC68040`) emulator.
+- [MacXT](https://github.com/AgentiLoop/MacXT), a Nextcube and Workstation color (`MC68040`) emulator.
 
 ## Requirements
 
