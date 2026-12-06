@@ -258,6 +258,9 @@ public struct MC68040TranslatingBus<Base: M68KBus>: M68KBus {
     @inlinable public mutating func selectTranslation(supervisor: Bool) -> Bool? {
         let previous = self.supervisor
         self.supervisor = supervisor
+        // Without the on-chip MMU (MC68020, or TC.E clear) an external MMU on the machine's
+        // bus must see the privilege change too, e.g. when an exception frame is stacked.
+        if !enabled { _ = base.pointee.selectTranslation(supervisor: supervisor) }
         rootPointer = supervisor ? supervisorRoot : userRoot
         if enabled { slots = cache.slots.advanced(by: supervisor ? MC68040TranslationCache.slotsPerPrivilege : 0) }
         return previous
