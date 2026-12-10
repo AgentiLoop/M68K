@@ -141,7 +141,9 @@ func loadBinary(_ url: URL) throws -> [Test] {
         state.sr = UInt16(truncatingIfNeeded: try long())
         state.pc = try long() &- 4
         state.prefetch = [UInt16(truncatingIfNeeded: try long()), UInt16(truncatingIfNeeded: try long())]
-        for _ in 0..<(try long()) {
+        let ramCount = try long()
+        state.ram.reserveCapacity(min(Int(ramCount), (data.count - position) / 6) * 2)
+        for _ in 0..<ramCount {
             let address = try long() & 0xFF_FFFF
             guard position + 2 <= data.count else { throw FormatError(description: "\(url.lastPathComponent) is truncated") }
             // A word of memory: high byte at the even address.
