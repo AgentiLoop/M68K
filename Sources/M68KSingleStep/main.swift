@@ -391,7 +391,10 @@ for argument in arguments {
     var isDirectory: ObjCBool = false
     if FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory), isDirectory.boolValue {
         files += try FileManager.default.contentsOfDirectory(at: url, includingPropertiesForKeys: nil)
-            .filter { file in suffixes.contains { file.lastPathComponent.hasSuffix($0) } }
+            .filter { file in
+                let name = file.lastPathComponent
+                return suffixes.contains { name.hasSuffix($0) }
+            }
     } else {
         files.append(url)
     }
