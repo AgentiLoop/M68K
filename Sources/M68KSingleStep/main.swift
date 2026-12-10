@@ -308,7 +308,7 @@ func run(_ url: URL, show: Int, showFrames: Bool, showClocks: Bool, only: String
                 guard memory.bytes[Int(address)] != value else { continue }
                 recordDifference(String(format: "(%06X)=%02X not %02X", address, memory.bytes[Int(address)], value),
                                  inFrame: isAddressError && address &- frame < 14)
-                if !isAddressError && (!collectDifferences || differences.count >= 8) { break }
+                if hasDifferences && (!collectDifferences || differences.count >= 8) { break }
             }
             if checkWrites && (!hasDifferences || (collectDifferences && differences.count < 8)) {
                 for address in memory.written.dropFirst(setUp) where !listed.contains(address) {
