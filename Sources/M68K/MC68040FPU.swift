@@ -10,23 +10,26 @@ extension MC68040 {
         let store = word & 0x2000 != 0
         if word & 0xC000 == 0x8000 {
             // FMOVE/MOVEM.L FPCR/FPSR/FPIAR. Control transfers do not update FPIAR.
-            let selected = (0..<3).filter { word & (0x1000 >> $0) != 0 }
-            guard !selected.isEmpty, word & 0x03FF == 0,
-                  mode != 0 || selected.count == 1,
-                  mode != 1 || selected == [2],
+            let controlMask = (word >> 10) & 7 // bits 12..14 select FPSR, FPCR, FPIAR
+            guard controlMask != 0, word & 0x03FF == 0,
+                  mode != 0 || controlMask.nonzeroBitCount == 1,
+                  mode != 1 || controlMask == 1,
                   mode != 7 || register <= (store ? 1 : 4) else { throw invalid }
+            let controlCount = Int(controlMask.nonzeroBitCount)
             let ea: Operand
             if mode == 7 && register == 4 {
                 ea = .memory(cursor)
-                cursor &+= UInt32(selected.count * 4)
+                cursor &+= UInt32(controlCount * 4)
             } else {
-                ea = try operand(mode: mode, register: register, size: selected.count * 4,
+                ea = try operand(mode: mode, register: register, size: controlCount * 4,
                                  cursor: &cursor, opcode: opcode, memory: &memory)
             }
-            for (index, control) in selected.enumerated() {
+            var index = 0
+            for control in 0..<3 where controlMask & (4 >> control) != 0 {
                 let target: Operand
                 if case .memory(let address) = ea { target = .memory(address &+ UInt32(index * 4)) }
                 else { target = ea }
+                index += 1
                 if store {
                     let value = control == 0 ? floatingPointControl : control == 1 ? floatingPointStatus : floatingPointInstructionAddress
                     try write(value, to: target, size: 4, memory: &memory)
@@ -47,15 +50,15 @@ extension MC68040 {
                   predecrement == (mode == 4), !predecrement || store,
                   mode >= 2, mode != 7 || register <= (store ? 1 : 3),
                   !store || mode != 3 else { throw invalid }
-            let mask = dynamic ? UInt8(truncatingIfNeeded: self[data: Int((word >> 4) & 7)]) : UInt8(truncatingIfNeeded: word)
             // The final memory image is ascending FP number even with predecrement.
-            let selected = (0..<8).filter { mask & (1 << (predecrement ? $0 : 7 - $0)) != 0 }
-            guard case .memory(let address) = try operand(mode: mode, register: register, size: selected.count * 12,
+            let mask = dynamic ? UInt8(truncatingIfNeeded: self[data: Int((word >> 4) & 7)]) : UInt8(truncatingIfNeeded: word)
+            guard case .memory(let address) = try operand(mode: mode, register: register, size: mask.nonzeroBitCount * 12,
                                                           cursor: &cursor, opcode: opcode, memory: &memory) else { throw invalid }
-            for (index, fp) in selected.enumerated() {
-                let address = address &+ UInt32(index * 12)
-                if store { try Self.writeExtended(fpRegisters[fp], at: address, memory: &memory) }
-                else { fpRegisters[fp] = try Self.readExtended(at: address, memory: &memory) }
+            var offset: UInt32 = 0
+            for fp in 0..<8 where mask & (1 << (predecrement ? fp : 7 - fp)) != 0 {
+                if store { try Self.writeExtended(fpRegisters[fp], at: address &+ offset, memory: &memory) }
+                else { fpRegisters[fp] = try Self.readExtended(at: address &+ offset, memory: &memory) }
+                offset &+= 12
             }
         } else if word & 0xE000 == 0x6000 {
             // FMOVE FPn,<ea>. Extended stores are bit-exact. Packed decimal takes its k-factor
