@@ -236,6 +236,8 @@ func run(_ url: URL, show: Int, showFrames: Bool, showClocks: Bool, only: String
     var listed = Set<UInt32>()
     let registerNames = (0..<8).map { "D\($0)" } + (0..<7).map { "A\($0)" } + ["USP", "SSP"]
     let nameLog = ProcessInfo.processInfo.environment["M68K_NAMES"] != nil ? FileHandle.standardError : nil
+    var differences: [String] = []
+    var frameDifferences: [String] = []
     for test in try url.pathExtension == "bin" ? loadBinary(url) : loadJSON(url) {
         if let only, !test.name.contains(only) { continue }
         let initial = test.initial, final = test.final
@@ -273,8 +275,8 @@ func run(_ url: URL, show: Int, showFrames: Bool, showClocks: Bool, only: String
             }
             isAddressError = instructionReads == 2
         }
-        var differences: [String] = []
-        var frameDifferences: [String] = []
+        differences.removeAll(keepingCapacity: true)
+        frameDifferences.removeAll(keepingCapacity: true)
         var hasDifferences = false
         var hasFrameDifferences = false
         let collectDifferences = tally.examples.count < show && !showClocks && isAddressError == showFrames
