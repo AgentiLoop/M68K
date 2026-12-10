@@ -1252,9 +1252,15 @@ public struct MC68040: Equatable, Sendable {
             } else {
                 throw CPUError.unsupportedInstruction(opcode: opcode, address: programCounter)
             }
-            var line = [UInt32](repeating: 0, count: 4)
-            for index in 0..<4 { line[index] = try memory.readLong(at: (source & ~15) &+ UInt32(index * 4)) }
-            for index in 0..<4 { try memory.writeLong(line[index], at: (destination & ~15) &+ UInt32(index * 4)) }
+            let sourceLine = source & ~15, destinationLine = destination & ~15
+            let first = try memory.readLong(at: sourceLine)
+            let second = try memory.readLong(at: sourceLine &+ 4)
+            let third = try memory.readLong(at: sourceLine &+ 8)
+            let fourth = try memory.readLong(at: sourceLine &+ 12)
+            try memory.writeLong(first, at: destinationLine)
+            try memory.writeLong(second, at: destinationLine &+ 4)
+            try memory.writeLong(third, at: destinationLine &+ 8)
+            try memory.writeLong(fourth, at: destinationLine &+ 12)
         case 15: // ILLEGAL, and BKPT without replacement (or any BKPT on 68040)
             try next.enterShortException(vector: 4, savedPC: programCounter, memory: &memory)
         case 16: // Line 1010 emulator: Macintosh toolbox traps (vector 10).
