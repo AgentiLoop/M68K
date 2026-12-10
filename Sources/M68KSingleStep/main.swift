@@ -135,7 +135,11 @@ func loadBinary(_ url: URL) throws -> [Test] {
         func state() throws -> State {
             try record(0x0123_4567)
             var state = State()
-            for index in 0..<17 { state.registers[index] = try long() }
+            guard position + 68 <= data.count else { throw FormatError(description: "\(url.lastPathComponent) is truncated") }
+            for index in 0..<17 {
+                state.registers[index] = UInt32(littleEndian: data.loadUnaligned(fromByteOffset: position + index * 4, as: UInt32.self))
+            }
+            position += 68
             state.sr = UInt16(truncatingIfNeeded: try long())
             state.pc = try long() &- 4
             state.prefetch = [UInt16(truncatingIfNeeded: try long()), UInt16(truncatingIfNeeded: try long())]
