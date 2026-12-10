@@ -138,15 +138,16 @@ func loadBinary(_ url: URL) throws -> [Test] {
         func state() throws -> State {
             try record(0x0123_4567)
             var state = State()
-            guard position + 68 <= data.count else { throw FormatError(description: "\(url.lastPathComponent) is truncated") }
+            guard position + 88 <= data.count else { throw FormatError(description: "\(url.lastPathComponent) is truncated") }
             for index in 0..<17 {
                 state.registers[index] = UInt32(littleEndian: data.loadUnaligned(fromByteOffset: position + index * 4, as: UInt32.self))
             }
-            position += 68
-            state.sr = UInt16(truncatingIfNeeded: try long())
-            state.pc = try long() &- 4
-            state.prefetch = [UInt16(truncatingIfNeeded: try long()), UInt16(truncatingIfNeeded: try long())]
-            let ramCount = try long()
+            state.sr = UInt16(truncatingIfNeeded: UInt32(littleEndian: data.loadUnaligned(fromByteOffset: position + 68, as: UInt32.self)))
+            state.pc = UInt32(littleEndian: data.loadUnaligned(fromByteOffset: position + 72, as: UInt32.self)) &- 4
+            state.prefetch = [UInt16(truncatingIfNeeded: UInt32(littleEndian: data.loadUnaligned(fromByteOffset: position + 76, as: UInt32.self))),
+                              UInt16(truncatingIfNeeded: UInt32(littleEndian: data.loadUnaligned(fromByteOffset: position + 80, as: UInt32.self)))]
+            let ramCount = UInt32(littleEndian: data.loadUnaligned(fromByteOffset: position + 84, as: UInt32.self))
+            position += 88
             guard Int(ramCount) <= (data.count - position) / 6 else { throw FormatError(description: "\(url.lastPathComponent) is truncated") }
             state.ram.reserveCapacity(Int(ramCount) * 2)
             for _ in 0..<ramCount {
