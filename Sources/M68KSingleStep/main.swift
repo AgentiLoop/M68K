@@ -313,6 +313,7 @@ func run(_ url: URL, show: Int, showFrames: Bool, showClocks: Bool, only: String
             if checkWrites && (!hasDifferences || (collectDifferences && differences.count < 8)) {
                 for address in memory.written.dropFirst(setUp) where !listed.contains(address) {
                     recordDifference(String(format: "stray write to %06X", address))
+                    if !collectDifferences || differences.count >= 8 { break }
                 }
             }
         }
