@@ -229,7 +229,7 @@ func run(_ url: URL, show: Int, showFrames: Bool, showClocks: Bool, only: String
     var memory = Memory()
     var listed = Set<UInt32>()
     let registerNames = (0..<8).map { "D\($0)" } + (0..<7).map { "A\($0)" } + ["USP", "SSP"]
-    let logNames = ProcessInfo.processInfo.environment["M68K_NAMES"] != nil
+    let nameLog = ProcessInfo.processInfo.environment["M68K_NAMES"] != nil ? FileHandle.standardError : nil
     for test in try url.pathExtension == "bin" ? loadBinary(url) : loadJSON(url) {
         if let only, !test.name.contains(only) { continue }
         let initial = test.initial, final = test.final
@@ -251,7 +251,7 @@ func run(_ url: URL, show: Int, showFrames: Bool, showClocks: Bool, only: String
         let setUp = memory.written.count
 
         // For finding a test that crashes the core: the last name printed is the culprit.
-        if logNames { FileHandle.standardError.write(Data((test.name + "\n").utf8)) }
+        nameLog?.write(Data((test.name + "\n").utf8))
         // The 68000 took an address error if it read the vector at addresses 12 and 14 and then
         // fetched two words of the handler (an instruction that reads its operand there
         // fetches one word afterwards).
