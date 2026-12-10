@@ -45,8 +45,14 @@ struct Memory: M68KBus {
         written.append(address & 0xFF_FFFF)
     }
     mutating func writeWord(_ value: UInt16, at address: UInt32) throws {
-        try writeByte(UInt8(value >> 8), at: address)
-        try writeByte(UInt8(value & 0xFF), at: address &+ 1)
+        let high = address & 0xFF_FFFF
+        let low = (address &+ 1) & 0xFF_FFFF
+        bytes.withUnsafeMutableBufferPointer { bytes in
+            bytes[Int(high)] = UInt8(value >> 8)
+            bytes[Int(low)] = UInt8(value & 0xFF)
+        }
+        written.append(high)
+        written.append(low)
     }
     mutating func writeLong(_ value: UInt32, at address: UInt32) throws {
         try writeWord(UInt16(value >> 16), at: address)
