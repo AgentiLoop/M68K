@@ -238,7 +238,11 @@ func run(_ url: URL, show: Int, showFrames: Bool, showClocks: Bool, only: String
         func recordDifference(_ text: @autoclosure () -> String, inFrame: Bool = false) {
             if inFrame { hasFrameDifferences = true } else { hasDifferences = true }
             guard collectDifferences else { return }
-            if inFrame { frameDifferences.append(text()) } else { differences.append(text()) }
+            if inFrame {
+                if frameDifferences.count < 8 { frameDifferences.append(text()) }
+            } else if differences.count < 8 {
+                differences.append(text())
+            }
         }
         var clocks = 0
         do { clocks = try cpu.step(memory: &memory) } catch { recordDifference("threw \(error)") }
