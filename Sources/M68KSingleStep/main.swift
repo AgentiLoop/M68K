@@ -286,15 +286,17 @@ func run(_ url: URL, show: Int, showFrames: Bool, showClocks: Bool, only: String
         // address-error frame are reported apart.
         let frame = final.registers[16] & 0xFF_FFFF
         listed.removeAll(keepingCapacity: true)
-        let hasWrites = memory.written.count > setUp
+        let checkWrites = memory.written.count > setUp && (!hasDifferences || (collectDifferences && differences.count < 8))
         for (address, value) in final.ram {
-            if hasWrites { listed.insert(address) }
+            if checkWrites { listed.insert(address) }
             guard memory.bytes[Int(address)] != value else { continue }
             recordDifference(String(format: "(%06X)=%02X not %02X", address, memory.bytes[Int(address)], value),
                              inFrame: isAddressError && address &- frame < 14)
         }
-        for address in memory.written.dropFirst(setUp) where !listed.contains(address) {
-            recordDifference(String(format: "stray write to %06X", address))
+        if checkWrites {
+            for address in memory.written.dropFirst(setUp) where !listed.contains(address) {
+                recordDifference(String(format: "stray write to %06X", address))
+            }
         }
 
         tally.tests += 1
