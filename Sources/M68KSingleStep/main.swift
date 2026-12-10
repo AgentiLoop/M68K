@@ -120,68 +120,70 @@ func loadJSON(_ url: URL) throws -> [Test] {
 /// them. That set records as PC the address of the next prefetch, which is 4 past the
 /// instruction that executes next; 4 is subtracted here.
 func loadBinary(_ url: URL) throws -> [Test] {
-    let data = [UInt8](try Data(contentsOf: url))
-    var position = 0
-    func long() throws -> UInt32 {
-        guard position + 4 <= data.count else { throw FormatError(description: "\(url.lastPathComponent) is truncated") }
-        defer { position += 4 }
-        return UInt32(data[position]) | UInt32(data[position + 1]) << 8 | UInt32(data[position + 2]) << 16 | UInt32(data[position + 3]) << 24
-    }
-    func record(_ magic: UInt32) throws {
-        _ = try long()
-        guard try long() == magic else { throw FormatError(description: "\(url.lastPathComponent): unexpected record at byte \(position - 4)") }
-    }
-    func state() throws -> State {
-        try record(0x0123_4567)
-        var state = State()
-        for index in 0..<17 { state.registers[index] = try long() }
-        state.sr = UInt16(truncatingIfNeeded: try long())
-        state.pc = try long() &- 4
-        state.prefetch = [UInt16(truncatingIfNeeded: try long()), UInt16(truncatingIfNeeded: try long())]
-        let ramCount = try long()
-        state.ram.reserveCapacity(min(Int(ramCount), (data.count - position) / 6) * 2)
-        for _ in 0..<ramCount {
-            let address = try long() & 0xFF_FFFF
-            guard position + 2 <= data.count else { throw FormatError(description: "\(url.lastPathComponent) is truncated") }
-            // A word of memory: high byte at the even address.
-            state.ram.append((address, data[position + 1]))
-            state.ram.append((address | 1, data[position]))
-            position += 2
+    let contents = try Data(contentsOf: url)
+    return try contents.withUnsafeBytes { (data: UnsafeRawBufferPointer) in
+        var position = 0
+        func long() throws -> UInt32 {
+            guard position + 4 <= data.count else { throw FormatError(description: "\(url.lastPathComponent) is truncated") }
+            defer { position += 4 }
+            return UInt32(data[position]) | UInt32(data[position + 1]) << 8 | UInt32(data[position + 2]) << 16 | UInt32(data[position + 3]) << 24
         }
-        return state
-    }
-    guard try long() == 0x1A3F_5D71 else { throw FormatError(description: "\(url.lastPathComponent) is not a test file") }
-    var tests: [Test] = []
-    let testCount = try long()
-    // Each test needs 20 header bytes, two 96-byte states and 16 cycle-header bytes.
-    tests.reserveCapacity(min(Int(testCount), (data.count - position) / 228))
-    for _ in 0..<testCount {
-        try record(0xABC1_2367)
-        try record(0x89AB_CDEF)
-        let length = Int(try long())
-        guard position + length <= data.count else { throw FormatError(description: "\(url.lastPathComponent) is truncated") }
-        let name = String(decoding: data[position..<position + length], as: UTF8.self)
-        position += length
-        var test = Test(name: name, initial: try state(), final: try state())
-        try record(0x4567_89AB)
-        test.length = Int(try long())
-        let cycleCount = try long()
-        let readCapacity = min(Int(cycleCount), (data.count - position) / 25)
-        for _ in 0..<cycleCount {
-            guard position + 5 <= data.count else { throw FormatError(description: "\(url.lastPathComponent) is truncated") }
-            let kind = data[position]
-            position += 5 // kind and its length in clocks
-            guard kind != 0 else { continue } // idle
-            let function = try long(), address = try long()
-            position += 12 // data bus, UDS, LDS
-            if kind == 2 {
-                if test.reads.isEmpty { test.reads.reserveCapacity(readCapacity) }
-                test.reads.append((Int(function), Int(address)))
+        func record(_ magic: UInt32) throws {
+            _ = try long()
+            guard try long() == magic else { throw FormatError(description: "\(url.lastPathComponent): unexpected record at byte \(position - 4)") }
+        }
+        func state() throws -> State {
+            try record(0x0123_4567)
+            var state = State()
+            for index in 0..<17 { state.registers[index] = try long() }
+            state.sr = UInt16(truncatingIfNeeded: try long())
+            state.pc = try long() &- 4
+            state.prefetch = [UInt16(truncatingIfNeeded: try long()), UInt16(truncatingIfNeeded: try long())]
+            let ramCount = try long()
+            state.ram.reserveCapacity(min(Int(ramCount), (data.count - position) / 6) * 2)
+            for _ in 0..<ramCount {
+                let address = try long() & 0xFF_FFFF
+                guard position + 2 <= data.count else { throw FormatError(description: "\(url.lastPathComponent) is truncated") }
+                // A word of memory: high byte at the even address.
+                state.ram.append((address, data[position + 1]))
+                state.ram.append((address | 1, data[position]))
+                position += 2
             }
+            return state
         }
-        tests.append(test)
+        guard try long() == 0x1A3F_5D71 else { throw FormatError(description: "\(url.lastPathComponent) is not a test file") }
+        var tests: [Test] = []
+        let testCount = try long()
+        // Each test needs 20 header bytes, two 96-byte states and 16 cycle-header bytes.
+        tests.reserveCapacity(min(Int(testCount), (data.count - position) / 228))
+        for _ in 0..<testCount {
+            try record(0xABC1_2367)
+            try record(0x89AB_CDEF)
+            let length = Int(try long())
+            guard position + length <= data.count else { throw FormatError(description: "\(url.lastPathComponent) is truncated") }
+            let name = String(decoding: data[position..<position + length], as: UTF8.self)
+            position += length
+            var test = Test(name: name, initial: try state(), final: try state())
+            try record(0x4567_89AB)
+            test.length = Int(try long())
+            let cycleCount = try long()
+            let readCapacity = min(Int(cycleCount), (data.count - position) / 25)
+            for _ in 0..<cycleCount {
+                guard position + 5 <= data.count else { throw FormatError(description: "\(url.lastPathComponent) is truncated") }
+                let kind = data[position]
+                position += 5 // kind and its length in clocks
+                guard kind != 0 else { continue } // idle
+                let function = try long(), address = try long()
+                position += 12 // data bus, UDS, LDS
+                if kind == 2 {
+                    if test.reads.isEmpty { test.reads.reserveCapacity(readCapacity) }
+                    test.reads.append((Int(function), Int(address)))
+                }
+            }
+            tests.append(test)
+        }
+        return tests
     }
-    return tests
 }
 
 struct Tally {
