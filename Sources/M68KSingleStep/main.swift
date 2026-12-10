@@ -264,8 +264,9 @@ func run(_ url: URL, show: Int, showFrames: Bool, showClocks: Bool, only: String
         let frame = final.registers[16] & 0xFF_FFFF
         var frameDifferences: [String] = []
         listed.removeAll(keepingCapacity: true)
+        let hasWrites = memory.written.count > setUp
         for (address, value) in final.ram {
-            listed.insert(address)
+            if hasWrites { listed.insert(address) }
             guard memory.bytes[Int(address)] != value else { continue }
             let text = String(format: "(%06X)=%02X not %02X", address, memory.bytes[Int(address)], value)
             if isAddressError, address &- frame < 14 { frameDifferences.append(text) } else { differences.append(text) }
