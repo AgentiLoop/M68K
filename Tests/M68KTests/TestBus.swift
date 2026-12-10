@@ -13,11 +13,12 @@ struct TestBus: M68KBus {
 
     static let ramSize: UInt32 = 0x20_0000
     static let romStart: UInt32 = 0xFC_0000
+    static let emptyROM = [UInt8](repeating: 0, count: 256 * 1024)
 
     var ram = [UInt8](repeating: 0, count: Int(ramSize))
     let rom: [UInt8]
 
-    init(rom: [UInt8] = [UInt8](repeating: 0, count: 256 * 1024)) {
+    init(rom: [UInt8] = TestBus.emptyROM) {
         precondition(rom.count == 256 * 1024)
         self.rom = rom
     }
