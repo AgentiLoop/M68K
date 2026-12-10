@@ -180,7 +180,7 @@ func loadBinary(_ url: URL) throws -> [Test] {
             test.length = Int(UInt32(truncatingIfNeeded: cycleHeader))
             let cycleCount = UInt32(cycleHeader >> 32)
             position += 8
-            let readCapacity = min(Int(cycleCount), (data.count - position) / 25)
+            let cycleStart = position
             for _ in 0..<cycleCount {
                 guard position + 5 <= data.count else { throw FormatError(description: "\(url.lastPathComponent) is truncated") }
                 let kind = data[position]
@@ -190,7 +190,7 @@ func loadBinary(_ url: URL) throws -> [Test] {
                 if kind == 2 {
                     let function = UInt32(littleEndian: data.loadUnaligned(fromByteOffset: position, as: UInt32.self))
                     let address = UInt32(littleEndian: data.loadUnaligned(fromByteOffset: position + 4, as: UInt32.self))
-                    if test.reads.isEmpty { test.reads.reserveCapacity(readCapacity) }
+                    if test.reads.isEmpty { test.reads.reserveCapacity(min(Int(cycleCount), (data.count - cycleStart) / 25)) }
                     test.reads.append((Int(function), Int(address)))
                 }
                 position += 20 // function, address, data bus, UDS, LDS
