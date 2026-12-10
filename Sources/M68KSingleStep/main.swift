@@ -129,8 +129,11 @@ func loadBinary(_ url: URL) throws -> [Test] {
             return UInt32(littleEndian: data.loadUnaligned(fromByteOffset: position, as: UInt32.self))
         }
         func record(_ magic: UInt32) throws {
-            _ = try long()
-            guard try long() == magic else { throw FormatError(description: "\(url.lastPathComponent): unexpected record at byte \(position - 4)") }
+            guard position + 8 <= data.count else { throw FormatError(description: "\(url.lastPathComponent) is truncated") }
+            position += 8
+            guard UInt32(littleEndian: data.loadUnaligned(fromByteOffset: position - 4, as: UInt32.self)) == magic else {
+                throw FormatError(description: "\(url.lastPathComponent): unexpected record at byte \(position - 4)")
+            }
         }
         func state() throws -> State {
             try record(0x0123_4567)
