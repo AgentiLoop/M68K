@@ -149,13 +149,15 @@ func loadBinary(_ url: URL) throws -> [Test] {
             let ramCount = UInt32(littleEndian: data.loadUnaligned(fromByteOffset: position + 84, as: UInt32.self))
             position += 88
             guard Int(ramCount) <= (data.count - position) / 6 else { throw FormatError(description: "\(url.lastPathComponent) is truncated") }
-            state.ram.reserveCapacity(Int(ramCount) * 2)
-            for _ in 0..<ramCount {
-                let address = UInt32(littleEndian: data.loadUnaligned(fromByteOffset: position, as: UInt32.self)) & 0xFF_FFFF
-                // A word of memory: high byte at the even address.
-                state.ram.append((address, data[position + 5]))
-                state.ram.append((address | 1, data[position + 4]))
-                position += 6
+            state.ram = Array(unsafeUninitializedCapacity: Int(ramCount) * 2) { buffer, count in
+                for index in 0..<Int(ramCount) {
+                    let address = UInt32(littleEndian: data.loadUnaligned(fromByteOffset: position, as: UInt32.self)) & 0xFF_FFFF
+                    // A word of memory: high byte at the even address.
+                    buffer.initializeElement(at: index * 2, to: (address, data[position + 5]))
+                    buffer.initializeElement(at: index * 2 + 1, to: (address | 1, data[position + 4]))
+                    position += 6
+                }
+                count = Int(ramCount) * 2
             }
             return state
         }
