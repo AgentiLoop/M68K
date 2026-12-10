@@ -234,13 +234,18 @@ func run(_ url: URL, show: Int, showFrames: Bool, showClocks: Bool, only: String
     var tally = Tally()
     let tests = try url.pathExtension == "bin" ? loadBinary(url) : loadJSON(url)
     guard !tests.isEmpty else { return tally }
+    var start = tests.startIndex
+    if let only {
+        guard let first = tests.firstIndex(where: { $0.name.contains(only) }) else { return tally }
+        start = first
+    }
     var memory = Memory()
     var listed = Set<UInt32>()
     let registerNames = (0..<8).map { "D\($0)" } + (0..<7).map { "A\($0)" } + ["USP", "SSP"]
     let nameLog = ProcessInfo.processInfo.environment["M68K_NAMES"] != nil ? FileHandle.standardError : nil
     var differences: [String] = []
     var frameDifferences: [String] = []
-    for test in tests {
+    for test in tests[start...] {
         if let only, !test.name.contains(only) { continue }
         let initial = test.initial, final = test.final
         // Clear what the previous test left behind.
