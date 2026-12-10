@@ -1,3 +1,4 @@
+import Darwin
 import Testing
 @testable import M68K
 
@@ -109,7 +110,12 @@ func compareRunWithStep(_ cpu: () -> MC68040, _ bus: RecordingBus, counts: () ->
             Issue.record("after \(total) instructions run threw \(String(describing: thrown)), step \(String(describing: expected)): \(comment)")
             return total
         }
-        guard batched == stepped, batchedBus.ram == steppedBus.ram, batchedBus.needsAttention == steppedBus.needsAttention else {
+        let sameMemory = batchedBus.ram.withUnsafeBytes { lhs in
+            steppedBus.ram.withUnsafeBytes { rhs in
+                lhs.count == rhs.count && (lhs.isEmpty || memcmp(lhs.baseAddress!, rhs.baseAddress!, lhs.count) == 0)
+            }
+        }
+        guard batched == stepped, sameMemory, batchedBus.needsAttention == steppedBus.needsAttention else {
             Issue.record("after \(total) instructions the processors or memories differ: \(comment)")
             return total
         }
