@@ -206,6 +206,7 @@ func run(_ url: URL, show: Int, showFrames: Bool, showClocks: Bool, only: String
     var tally = Tally()
     var memory = Memory()
     let registerNames = (0..<8).map { "D\($0)" } + (0..<7).map { "A\($0)" } + ["USP", "SSP"]
+    let logNames = ProcessInfo.processInfo.environment["M68K_NAMES"] != nil
     for test in try url.pathExtension == "bin" ? loadBinary(url) : loadJSON(url) {
         if let only, !test.name.contains(only) { continue }
         let initial = test.initial, final = test.final
@@ -227,7 +228,7 @@ func run(_ url: URL, show: Int, showFrames: Bool, showClocks: Bool, only: String
         let setUp = memory.written.count
 
         // For finding a test that crashes the core: the last name printed is the culprit.
-        if ProcessInfo.processInfo.environment["M68K_NAMES"] != nil { FileHandle.standardError.write(Data((test.name + "\n").utf8)) }
+        if logNames { FileHandle.standardError.write(Data((test.name + "\n").utf8)) }
         var differences: [String] = []
         var clocks = 0
         do { clocks = try cpu.step(memory: &memory) } catch { differences.append("threw \(error)") }
