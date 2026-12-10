@@ -177,12 +177,14 @@ func loadBinary(_ url: URL) throws -> [Test] {
                 let kind = data[position]
                 position += 5 // kind and its length in clocks
                 guard kind != 0 else { continue } // idle
-                let function = try long(), address = try long()
-                position += 12 // data bus, UDS, LDS
+                guard position + 8 <= data.count else { throw FormatError(description: "\(url.lastPathComponent) is truncated") }
                 if kind == 2 {
+                    let function = UInt32(littleEndian: data.loadUnaligned(fromByteOffset: position, as: UInt32.self))
+                    let address = UInt32(littleEndian: data.loadUnaligned(fromByteOffset: position + 4, as: UInt32.self))
                     if test.reads.isEmpty { test.reads.reserveCapacity(readCapacity) }
                     test.reads.append((Int(function), Int(address)))
                 }
+                position += 20 // function, address, data bus, UDS, LDS
             }
             tests.append(test)
         }
