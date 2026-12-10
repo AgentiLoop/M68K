@@ -231,8 +231,17 @@ func run(_ url: URL, show: Int, showFrames: Bool, showClocks: Bool, only: String
         // For finding a test that crashes the core: the last name printed is the culprit.
         if logNames { FileHandle.standardError.write(Data((test.name + "\n").utf8)) }
         var differences: [String] = []
+        var frameDifferences: [String] = []
+        var hasDifferences = false
+        var hasFrameDifferences = false
+        let collectDifferences = tally.examples.count < show && !showClocks
+        func recordDifference(_ text: @autoclosure () -> String, inFrame: Bool = false) {
+            if inFrame { hasFrameDifferences = true } else { hasDifferences = true }
+            guard collectDifferences else { return }
+            if inFrame { frameDifferences.append(text()) } else { differences.append(text()) }
+        }
         var clocks = 0
-        do { clocks = try cpu.step(memory: &memory) } catch { differences.append("threw \(error)") }
+        do { clocks = try cpu.step(memory: &memory) } catch { recordDifference("threw \(error)") }
 
         for index in 0..<17 {
             let value: UInt32
@@ -243,13 +252,13 @@ func run(_ url: URL, show: Int, showFrames: Bool, showClocks: Bool, only: String
             default: value = cpu.supervisorStackPointer
             }
             if value != final.registers[index] {
-                differences.append(String(format: "%@=%08X not %08X", registerNames[index], value, final.registers[index]))
+                recordDifference(String(format: "%@=%08X not %08X", registerNames[index], value, final.registers[index]))
             }
         }
         if cpu.statusRegister != final.sr & 0xA71F {
-            differences.append(String(format: "SR=%04X not %04X", cpu.statusRegister, final.sr))
+            recordDifference(String(format: "SR=%04X not %04X", cpu.statusRegister, final.sr))
         }
-        if cpu.programCounter != final.pc { differences.append(String(format: "PC=%08X not %08X", cpu.programCounter, final.pc)) }
+        if cpu.programCounter != final.pc { recordDifference(String(format: "PC=%08X not %08X", cpu.programCounter, final.pc)) }
 
         // Memory: every listed byte, and no write to an unlisted one. The seven words of an
         // address-error frame are reported apart.
@@ -267,25 +276,24 @@ func run(_ url: URL, show: Int, showFrames: Bool, showClocks: Bool, only: String
             isAddressError = instructionReads == 2
         }
         let frame = final.registers[16] & 0xFF_FFFF
-        var frameDifferences: [String] = []
         listed.removeAll(keepingCapacity: true)
         let hasWrites = memory.written.count > setUp
         for (address, value) in final.ram {
             if hasWrites { listed.insert(address) }
             guard memory.bytes[Int(address)] != value else { continue }
-            let text = String(format: "(%06X)=%02X not %02X", address, memory.bytes[Int(address)], value)
-            if isAddressError, address &- frame < 14 { frameDifferences.append(text) } else { differences.append(text) }
+            recordDifference(String(format: "(%06X)=%02X not %02X", address, memory.bytes[Int(address)], value),
+                             inFrame: isAddressError && address &- frame < 14)
         }
         for address in memory.written.dropFirst(setUp) where !listed.contains(address) {
-            differences.append(String(format: "stray write to %06X", address))
+            recordDifference(String(format: "stray write to %06X", address))
         }
 
         tally.tests += 1
         if isAddressError {
             tally.addressErrors += 1
-            if differences.isEmpty { tally.addressErrorsState += 1 }
-            if differences.isEmpty && frameDifferences.isEmpty { tally.addressErrorsExact += 1 }
-        } else if differences.isEmpty {
+            if !hasDifferences { tally.addressErrorsState += 1 }
+            if !hasDifferences && !hasFrameDifferences { tally.addressErrorsExact += 1 }
+        } else if !hasDifferences {
             tally.passed += 1
         } else {
             tally.failed += 1
