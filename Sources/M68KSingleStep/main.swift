@@ -232,13 +232,15 @@ struct Tally {
 
 func run(_ url: URL, show: Int, showFrames: Bool, showClocks: Bool, only: String?) throws -> Tally {
     var tally = Tally()
+    let tests = try url.pathExtension == "bin" ? loadBinary(url) : loadJSON(url)
+    guard !tests.isEmpty else { return tally }
     var memory = Memory()
     var listed = Set<UInt32>()
     let registerNames = (0..<8).map { "D\($0)" } + (0..<7).map { "A\($0)" } + ["USP", "SSP"]
     let nameLog = ProcessInfo.processInfo.environment["M68K_NAMES"] != nil ? FileHandle.standardError : nil
     var differences: [String] = []
     var frameDifferences: [String] = []
-    for test in try url.pathExtension == "bin" ? loadBinary(url) : loadJSON(url) {
+    for test in tests {
         if let only, !test.name.contains(only) { continue }
         let initial = test.initial, final = test.final
         // Clear what the previous test left behind.
