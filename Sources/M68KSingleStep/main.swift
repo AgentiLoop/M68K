@@ -230,11 +230,24 @@ func run(_ url: URL, show: Int, showFrames: Bool, showClocks: Bool, only: String
 
         // For finding a test that crashes the core: the last name printed is the culprit.
         if logNames { FileHandle.standardError.write(Data((test.name + "\n").utf8)) }
+        // The 68000 took an address error if it read the vector at addresses 12 and 14 and then
+        // fetched two words of the handler (an instruction that reads its operand there
+        // fetches one word afterwards).
+        let reads = test.reads
+        var isAddressError = false
+        if let vector = reads.indices.dropLast().last(where: { reads[$0].address == 12 && reads[$0 + 1].address == 14 }) {
+            var instructionReads = 0
+            for read in reads[(vector + 2)...] where read.function == 6 {
+                instructionReads += 1
+                if instructionReads > 2 { break }
+            }
+            isAddressError = instructionReads == 2
+        }
         var differences: [String] = []
         var frameDifferences: [String] = []
         var hasDifferences = false
         var hasFrameDifferences = false
-        let collectDifferences = tally.examples.count < show && !showClocks
+        let collectDifferences = tally.examples.count < show && !showClocks && isAddressError == showFrames
         func recordDifference(_ text: @autoclosure () -> String, inFrame: Bool = false) {
             if inFrame { hasFrameDifferences = true } else { hasDifferences = true }
             guard collectDifferences else { return }
@@ -266,19 +279,6 @@ func run(_ url: URL, show: Int, showFrames: Bool, showClocks: Bool, only: String
 
         // Memory: every listed byte, and no write to an unlisted one. The seven words of an
         // address-error frame are reported apart.
-        // The 68000 took an address error if it read the vector at addresses 12 and 14 and then
-        // fetched two words of the handler (an instruction that reads its operand there
-        // fetches one word afterwards).
-        let reads = test.reads
-        var isAddressError = false
-        if let vector = reads.indices.dropLast().last(where: { reads[$0].address == 12 && reads[$0 + 1].address == 14 }) {
-            var instructionReads = 0
-            for read in reads[(vector + 2)...] where read.function == 6 {
-                instructionReads += 1
-                if instructionReads > 2 { break }
-            }
-            isAddressError = instructionReads == 2
-        }
         let frame = final.registers[16] & 0xFF_FFFF
         listed.removeAll(keepingCapacity: true)
         let hasWrites = memory.written.count > setUp
