@@ -252,7 +252,7 @@ func run(_ url: URL, show: Int, showFrames: Bool, showClocks: Bool, only: String
             if inFrame { hasFrameDifferences = true } else { hasDifferences = true }
             guard collectDifferences else { return }
             if inFrame {
-                if frameDifferences.count < 8 { frameDifferences.append(text()) }
+                if differences.count + frameDifferences.count < 8 { frameDifferences.append(text()) }
             } else if differences.count < 8 {
                 differences.append(text())
             }
