@@ -260,7 +260,10 @@ func run(_ url: URL, show: Int, showFrames: Bool, showClocks: Bool, only: String
         var isAddressError = false
         if let vector = reads.indices.dropLast().last(where: { reads[$0].address == 12 && reads[$0 + 1].address == 14 }) {
             var instructionReads = 0
-            for read in reads[(vector + 2)...] where read.function == 6 { instructionReads += 1 }
+            for read in reads[(vector + 2)...] where read.function == 6 {
+                instructionReads += 1
+                if instructionReads > 2 { break }
+            }
             isAddressError = instructionReads == 2
         }
         let frame = final.registers[16] & 0xFF_FFFF
