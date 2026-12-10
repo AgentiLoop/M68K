@@ -233,9 +233,17 @@ func run(_ url: URL, show: Int, showFrames: Bool, showClocks: Bool, only: String
         var clocks = 0
         do { clocks = try cpu.step(memory: &memory) } catch { differences.append("threw \(error)") }
 
-        let registers = (0..<8).map { cpu[data: $0] } + (0..<7).map { cpu[address: $0] } + [cpu.userStackPointer, cpu.supervisorStackPointer]
-        for index in 0..<17 where registers[index] != final.registers[index] {
-            differences.append(String(format: "%@=%08X not %08X", registerNames[index], registers[index], final.registers[index]))
+        for index in 0..<17 {
+            let value: UInt32
+            switch index {
+            case 0..<8: value = cpu[data: index]
+            case 8..<15: value = cpu[address: index - 8]
+            case 15: value = cpu.userStackPointer
+            default: value = cpu.supervisorStackPointer
+            }
+            if value != final.registers[index] {
+                differences.append(String(format: "%@=%08X not %08X", registerNames[index], value, final.registers[index]))
+            }
         }
         if cpu.statusRegister != final.sr & 0xA71F {
             differences.append(String(format: "SR=%04X not %04X", cpu.statusRegister, final.sr))
