@@ -205,6 +205,7 @@ struct Tally {
 func run(_ url: URL, show: Int, showFrames: Bool, showClocks: Bool, only: String?) throws -> Tally {
     var tally = Tally()
     var memory = Memory()
+    var listed = Set<UInt32>()
     let registerNames = (0..<8).map { "D\($0)" } + (0..<7).map { "A\($0)" } + ["USP", "SSP"]
     let logNames = ProcessInfo.processInfo.environment["M68K_NAMES"] != nil
     for test in try url.pathExtension == "bin" ? loadBinary(url) : loadJSON(url) {
@@ -262,7 +263,7 @@ func run(_ url: URL, show: Int, showFrames: Bool, showClocks: Bool, only: String
         }
         let frame = final.registers[16] & 0xFF_FFFF
         var frameDifferences: [String] = []
-        var listed = Set<UInt32>()
+        listed.removeAll(keepingCapacity: true)
         for (address, value) in final.ram {
             listed.insert(address)
             guard memory.bytes[Int(address)] != value else { continue }
