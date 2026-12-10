@@ -332,7 +332,7 @@ func run(_ url: URL, show: Int, showFrames: Bool, showClocks: Bool, only: String
             if isAddressError { tally.addressErrorClocksWrong += 1 } else { tally.clocksWrong += 1 }
         }
         if tally.examples.count < show, isAddressError == showFrames {
-            var all = differences + (isAddressError ? frameDifferences.map { "frame " + $0 } : [])
+            var all = differences + (isAddressError ? frameDifferences.prefix(8 - differences.count).map { "frame " + $0 } : [])
             if showClocks { all = clocks == test.length ? [] : ["\(clocks) clocks not \(test.length)"] }
             if !all.isEmpty {
                 tally.examples.append("    \(test.name)\(isAddressError ? " [address error]" : ""): " + all.prefix(8).joined(separator: ", "))
