@@ -245,7 +245,8 @@ func run(_ url: URL, show: Int, showFrames: Bool, showClocks: Bool, only: String
     let nameLog = ProcessInfo.processInfo.environment["M68K_NAMES"] != nil ? FileHandle.standardError : nil
     var differences: [String] = []
     var frameDifferences: [String] = []
-    for test in tests[start...] {
+    for index in start..<tests.endIndex {
+        let test = tests[index]
         if let only, !test.name.contains(only) { continue }
         let initial = test.initial, final = test.final
         // Clear what the previous test left behind.
