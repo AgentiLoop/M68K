@@ -234,7 +234,9 @@ func run(_ url: URL, show: Int, showFrames: Bool, showClocks: Bool, only: String
         if let only, !test.name.contains(only) { continue }
         let initial = test.initial, final = test.final
         // Clear what the previous test left behind.
-        for address in memory.written { memory.bytes[Int(address)] = 0 }
+        memory.bytes.withUnsafeMutableBufferPointer { bytes in
+            for address in memory.written { bytes[Int(address)] = 0 }
+        }
         memory.written.removeAll(keepingCapacity: true)
 
         var cpu = MC68000()
