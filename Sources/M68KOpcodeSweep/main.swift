@@ -21,6 +21,13 @@ import M68K
 
 struct Memory: M68KBus {
     var bytes = [UInt8](repeating: 0, count: 1 << 16)
+    var written: [Int] = []
+
+    mutating func reset() {
+        for index in written { bytes[index] = 0 }
+        written.removeAll(keepingCapacity: true)
+    }
+
     mutating func readByte(at address: UInt32) throws -> UInt8 { bytes[Int(address & 0xFFFF)] }
     mutating func readWord(at address: UInt32) throws -> UInt16 {
         UInt16(try readByte(at: address)) << 8 | UInt16(try readByte(at: address &+ 1))
@@ -28,7 +35,11 @@ struct Memory: M68KBus {
     mutating func readLong(at address: UInt32) throws -> UInt32 {
         UInt32(try readWord(at: address)) << 16 | UInt32(try readWord(at: address &+ 2))
     }
-    mutating func writeByte(_ value: UInt8, at address: UInt32) throws { bytes[Int(address & 0xFFFF)] = value }
+    mutating func writeByte(_ value: UInt8, at address: UInt32) throws {
+        let index = Int(address & 0xFFFF)
+        written.append(index)
+        bytes[index] = value
+    }
     mutating func writeWord(_ value: UInt16, at address: UInt32) throws {
         try writeByte(UInt8(value >> 8), at: address)
         try writeByte(UInt8(truncatingIfNeeded: value), at: address &+ 1)
@@ -56,8 +67,8 @@ let extensions: [UInt16] = (0..<64).map { UInt16($0) << 10 } + (0..<32).map { _ 
     return UInt16(truncatingIfNeeded: generator >> 16)
 }
 
-func decodes(_ opcode: UInt16, extension word: UInt16) -> Bool {
-    var memory = Memory()
+func decodes(_ opcode: UInt16, extension word: UInt16, memory: inout Memory) -> Bool {
+    memory.reset()
     try! memory.writeWord(opcode, at: 0x1000)
     for index in 1..<11 { try! memory.writeWord(word, at: 0x1000 + UInt32(index * 2)) }
     func attempt(_ step: (inout Memory) throws -> Void) -> Bool {
@@ -89,7 +100,8 @@ func decodes(_ opcode: UInt16, extension word: UInt16) -> Bool {
 }
 
 var unassigned = Set<Int>()
-for opcode in 0..<0x10000 where !extensions.contains(where: { decodes(UInt16(opcode), extension: $0) }) {
+var memory = Memory()
+for opcode in 0..<0x10000 where !extensions.contains(where: { decodes(UInt16(opcode), extension: $0, memory: &memory) }) {
     unassigned.insert(opcode)
 }
 print("MC\(cpu): \(unassigned.count) unassigned opcodes")
