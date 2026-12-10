@@ -299,7 +299,7 @@ func run(_ url: URL, show: Int, showFrames: Bool, showClocks: Bool, only: String
 
         // Memory: every listed byte, and no write to an unlisted one. The seven words of an
         // address-error frame are reported apart.
-        if isAddressError || !hasDifferences || (collectDifferences && differences.count < 8) {
+        if !hasDifferences || (collectDifferences && differences.count < 8) {
             let frame = final.registers[16] & 0xFF_FFFF
             listed.removeAll(keepingCapacity: true)
             let checkWrites = memory.written.count > setUp && (!hasDifferences || (collectDifferences && differences.count < 8))
