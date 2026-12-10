@@ -362,7 +362,7 @@ func run(_ url: URL, show: Int, showFrames: Bool, showClocks: Bool, only: String
     return tally
 }
 
-var arguments = Array(CommandLine.arguments.dropFirst())
+var arguments = CommandLine.arguments.dropFirst()
 var show = 0
 var only: String?
 var showFrames = false
