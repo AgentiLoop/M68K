@@ -303,8 +303,8 @@ func run(_ url: URL, show: Int, showFrames: Bool, showClocks: Bool, only: String
         // address-error frame are reported apart.
         if !hasDifferences || (collectDifferences && differences.count < 8) {
             let frame = final.registers[16] & 0xFF_FFFF
-            listed.removeAll(keepingCapacity: true)
             let checkWrites = memory.written.count > setUp && (!hasDifferences || (collectDifferences && differences.count < 8))
+            if checkWrites { listed.removeAll(keepingCapacity: true) }
             for (address, value) in final.ram {
                 if checkWrites { listed.insert(address) }
                 guard memory.bytes[Int(address)] != value else { continue }
