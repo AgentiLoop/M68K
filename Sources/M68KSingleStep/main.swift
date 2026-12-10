@@ -165,14 +165,19 @@ func loadBinary(_ url: URL) throws -> [Test] {
         var test = Test(name: name, initial: try state(), final: try state())
         try record(0x4567_89AB)
         test.length = Int(try long())
-        for _ in 0..<(try long()) {
+        let cycleCount = try long()
+        let readCapacity = min(Int(cycleCount), (data.count - position) / 25)
+        for _ in 0..<cycleCount {
             guard position + 5 <= data.count else { throw FormatError(description: "\(url.lastPathComponent) is truncated") }
             let kind = data[position]
             position += 5 // kind and its length in clocks
             guard kind != 0 else { continue } // idle
             let function = try long(), address = try long()
             position += 12 // data bus, UDS, LDS
-            if kind == 2 { test.reads.append((Int(function), Int(address))) }
+            if kind == 2 {
+                if test.reads.isEmpty { test.reads.reserveCapacity(readCapacity) }
+                test.reads.append((Int(function), Int(address)))
+            }
         }
         tests.append(test)
     }
