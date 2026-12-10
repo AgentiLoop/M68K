@@ -126,7 +126,7 @@ func loadBinary(_ url: URL) throws -> [Test] {
         func long() throws -> UInt32 {
             guard position + 4 <= data.count else { throw FormatError(description: "\(url.lastPathComponent) is truncated") }
             defer { position += 4 }
-            return UInt32(data[position]) | UInt32(data[position + 1]) << 8 | UInt32(data[position + 2]) << 16 | UInt32(data[position + 3]) << 24
+            return UInt32(littleEndian: data.loadUnaligned(fromByteOffset: position, as: UInt32.self))
         }
         func record(_ magic: UInt32) throws {
             _ = try long()
