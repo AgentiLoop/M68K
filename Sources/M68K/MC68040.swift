@@ -552,17 +552,17 @@ public struct MC68040: Equatable, Sendable {
         /// else, the 68040's MOVE16, CINV/CPUSH, PFLUSH and PTEST included, is line F (40).
         init(model: Model, floatingPoint: Bool) {
             let storage = UnsafeMutablePointer<UInt8>.allocate(capacity: 65_536)
-            for opcode in 0...UInt16.max {
-                var group = MC68040.decodeClass(opcode)
-                if model == .mc68020 && opcode & 0xFFC0 == 0x06C0 { group = 48 }
-                if opcode >= 0xF000 {
-                    switch group {
-                    case 6, 7, 8: if !floatingPoint { group = 40 }
-                    case 9: group = floatingPoint ? 41 : 40
-                    default: group = model == .mc68030 && opcode <= 0xF03F ? 42 : 40
-                    }
+            storage.initialize(from: Self.shared.table, count: 65_536)
+            if model == .mc68020 {
+                for opcode in 0x06C0...0x06FF { storage[opcode] = 48 }
+            }
+            for opcode in 0xF000...0xFFFF {
+                let group = storage[opcode]
+                switch group {
+                case 6, 7, 8: if !floatingPoint { storage[opcode] = 40 }
+                case 9: storage[opcode] = floatingPoint ? 41 : 40
+                default: storage[opcode] = model == .mc68030 && opcode <= 0xF03F ? 42 : 40
                 }
-                storage[Int(opcode)] = group
             }
             table = UnsafePointer(storage)
         }
