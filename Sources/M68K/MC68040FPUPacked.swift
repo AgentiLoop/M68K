@@ -74,8 +74,15 @@ extension MC68040.FPRegister {
         }
         // The decimal exponent of the leading digit, from an estimate that is at most one off.
         var ilog = Int((Double(exponent) * 0.301_029_995_663_981_2).rounded(.down))
-        while scaled(1, ilog).integer >= 10 { ilog += 1 }
-        while scaled(1, ilog).integer == 0 { ilog -= 1 }
+        var leading = scaled(1, ilog)
+        while leading.integer >= 10 {
+            ilog += 1
+            leading = scaled(1, ilog)
+        }
+        while leading.integer == 0 {
+            ilog -= 1
+            leading = scaled(1, ilog)
+        }
         var length = kFactor > 0 ? kFactor : ilog + 1 - kFactor
         if length > 17 {
             length = 17
