@@ -396,7 +396,7 @@ for argument in arguments {
         files.append(url)
     }
 }
-files.sort { $0.lastPathComponent < $1.lastPathComponent }
+files = files.map { (file: $0, name: $0.lastPathComponent) }.sorted { $0.name < $1.name }.map(\.file)
 
 // One file per core; results are printed in file order.
 final class Results: @unchecked Sendable {
