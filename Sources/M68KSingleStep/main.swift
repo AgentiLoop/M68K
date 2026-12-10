@@ -155,7 +155,10 @@ func loadBinary(_ url: URL) throws -> [Test] {
     }
     guard try long() == 0x1A3F_5D71 else { throw FormatError(description: "\(url.lastPathComponent) is not a test file") }
     var tests: [Test] = []
-    for _ in 0..<(try long()) {
+    let testCount = try long()
+    // Each test needs 20 header bytes, two 96-byte states and 16 cycle-header bytes.
+    tests.reserveCapacity(min(Int(testCount), (data.count - position) / 228))
+    for _ in 0..<testCount {
         try record(0xABC1_2367)
         var test = Test()
         try record(0x89AB_CDEF)
