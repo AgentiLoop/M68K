@@ -2333,8 +2333,7 @@ public struct MC68040: Equatable, Sendable {
             let extended = field & msb != 0 ? field | ~fieldMask : field
             self[data: dn] = UInt32(truncatingIfNeeded: extended)
         case 5:
-            var index = 0
-            while index < width && field & (msb >> UInt64(index)) == 0 { index += 1 }
+            let index = (field & fieldMask).leadingZeroBitCount - (64 - width)
             self[data: dn] = UInt32(bitPattern: offset &+ Int32(index))
         case 2: return ~field & fieldMask
         case 4: return 0
