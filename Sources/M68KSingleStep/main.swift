@@ -96,12 +96,10 @@ func loadJSON(_ url: URL) throws -> [Test] {
     func number(_ state: [String: Any], _ key: String) -> UInt32 {
         UInt32(truncatingIfNeeded: (state[key] as? NSNumber)?.int64Value ?? 0)
     }
+    let registerKeys = (0..<8).map { "d\($0)" } + (0..<7).map { "a\($0)" } + ["usp", "ssp"]
     func state(_ json: [String: Any]) -> State {
         var state = State()
-        for index in 0..<8 { state.registers[index] = number(json, "d\(index)") }
-        for index in 0..<7 { state.registers[8 + index] = number(json, "a\(index)") }
-        state.registers[15] = number(json, "usp")
-        state.registers[16] = number(json, "ssp")
+        for (index, key) in registerKeys.enumerated() { state.registers[index] = number(json, key) }
         state.sr = UInt16(truncatingIfNeeded: number(json, "sr"))
         state.pc = number(json, "pc")
         state.prefetch = (json["prefetch"] as? [NSNumber] ?? []).map { UInt16(truncatingIfNeeded: $0.intValue) }
