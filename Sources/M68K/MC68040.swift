@@ -873,14 +873,19 @@ public struct MC68040: Equatable, Sendable {
         let binary: Int
         let carry: Bool, overflow: Bool
         if subtract {
-            let low = (d & 0x0F) - (s & 0x0F) - x
-            binary = (d & 0xF0) - (s & 0xF0) + low
-            result = binary
-            var correction = 0
-            if low & 0xF0 != 0 { result -= 6; correction = 6 }
-            if (d - s - x) & 0x100 != 0 { result -= 0x60 }
-            carry = (d - s - correction - x) & 0x300 != 0
-            overflow = binary & 0x80 != 0 && result & 0x80 == 0
+            // A digit at a time: a low digit that borrows steps back over the six unused
+            // codes, and the high digit does the same when the plain binary difference
+            // borrows. C and X are the borrow left once the low digit is corrected. Operands
+            // need not be valid BCD. V is set when the binary difference has bit 7 and the
+            // decimal result does not.
+            binary = d - s - x
+            var low = (d & 0x0F) - (s & 0x0F) - x
+            if low < 0 { low -= 6 }
+            var high = (d >> 4) - (s >> 4) + (low >> 4)
+            carry = high < 0
+            if binary < 0 { high -= 6 }
+            result = high << 4 | low & 0x0F
+            overflow = binary & ~result & 0x80 != 0
         } else {
             // A digit at a time: a digit sum above 9 steps over the six unused codes and
             // carries into the next digit. Operands need not be valid BCD. V is set when
