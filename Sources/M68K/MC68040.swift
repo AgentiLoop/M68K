@@ -291,6 +291,13 @@ public struct MC68040: Equatable, Sendable {
     /// for every instruction. Each is still counted and makes the accesses `step` would
     /// make, in the same order, in less of the host's time.
     @inlinable public mutating func run<Bus: M68KBus>(memory: inout Bus, instructions count: Int, executed: inout Int) throws {
+        try run(memory: &memory, instructions: count, executed: &executed, routines: NoHostRoutines())
+    }
+
+    /// `run(memory:instructions:executed:)`, offering every instruction it reads itself to
+    /// `routines` first (see `M68KHostRoutines` for what a routine must keep to).
+    @inlinable public mutating func run<Bus: M68KBus, Routines: M68KHostRoutines>(memory: inout Bus, instructions count: Int,
+                                                                                 executed: inout Int, routines: Routines) throws {
         executed = 0
         while executed < count {
             if stopped && !tracePending {
@@ -312,8 +319,23 @@ public struct MC68040: Equatable, Sendable {
                             let fetched: Result<UInt16, any Error>
                             do { fetched = .success(try bus.readAlignedWord(at: instructionAddress)) }
                             catch { fetched = .failure(error) }
-                            if case .success(let opcode) = fetched, fast[Int(opcode)] != 0 {
-                                try cpu.executeFast(opcode, kind: fast[Int(opcode)], memory: &bus)
+                            if case .success(let opcode) = fetched {
+                                if routines.claims(opcode),
+                                   try cpu.runHostRoutine(routines, opcode: opcode, memory: &bus, limit: count - executed,
+                                                          executed: &executed, at: &instructionAddress) {
+                                    if cpu.status & 0x2700 != context || cpu.stopped || bus.needsAttention {
+                                        interrupted = true
+                                        return
+                                    }
+                                    if executed >= count || bus.cache.epoch != epoch { return }
+                                    continue
+                                }
+                                let kind = fast[Int(opcode)]
+                                if kind != 0 {
+                                    try cpu.executeFast(opcode, kind: kind, memory: &bus)
+                                } else {
+                                    try cpu.execute(memory: &bus, fetched: fetched)
+                                }
                             } else {
                                 try cpu.execute(memory: &bus, fetched: fetched)
                             }
@@ -515,6 +537,19 @@ public struct MC68040: Equatable, Sendable {
 
     @inlinable mutating func executeFast<Bus: M68KBus>(_ opcode: UInt16, kind: UInt8, memory: inout Bus) throws {
         try MC68040FastExecution.executeFast(&self, opcode, kind: kind, memory: &memory)
+    }
+
+    /// Hands the instruction at `programCounter` to `routines`. When the routine throws,
+    /// `address` becomes the instruction it stopped at, whose error it is.
+    @inlinable mutating func runHostRoutine<Bus: M68KBus, Routines: M68KHostRoutines>(
+        _ routines: Routines, opcode: UInt16, memory: inout Bus, limit: Int, executed: inout Int, at address: inout UInt32
+    ) throws -> Bool {
+        do {
+            return try routines.run(&self, opcode: opcode, memory: &memory, limit: limit, executed: &executed)
+        } catch {
+            address = programCounter
+            throw error
+        }
     }
 
     /// `self` is the state before the instruction; `next` starts equal to it and receives the effects.

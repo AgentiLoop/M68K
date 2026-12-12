@@ -196,6 +196,23 @@ and the CALLM/RTM configurations noted above. A double bus fault halts a real pr
 thrown to the host: a bus error while a bus-error frame is written, and an
 address error whose own vector is odd.
 
+### Host routines (since 1.4.0)
+
+`run(memory:instructions:executed:routines:)` offers every instruction it reads
+itself to a value conforming to `M68KHostRoutines` before executing it. A machine
+uses it to run a hot guest loop as host code: `claims(_:)` is a cheap test of the
+instruction word, and `run(_:opcode:memory:limit:executed:)` recognises the loop by
+its words in guest memory, does as many of its instructions as `limit` allows on
+the processor in place, through the translating bus it is handed, and answers
+whether it did anything. A routine must leave the processor, memory and every write
+exactly as that many `step`s would, count its instructions as it goes, stop after the
+instruction that set `needsAttention`, and leave the processor at the instruction
+whose access threw; the protocol's doc comment has the full contract. Routines are
+offered nothing while tracing or stopped. `run(memory:instructions:executed:)` is
+the same with `NoHostRoutines` and is as fast as before. `HostRoutineTests.swift`
+holds a routine for a window server's 16-bit pixel loop to `step` on fixed cases,
+faults, attention, writes over its own code and 1,500 random machines.
+
 ### Clock frequencies
 
 `M68KClock` is a CPU clock frequency with the conversions a machine needs to run

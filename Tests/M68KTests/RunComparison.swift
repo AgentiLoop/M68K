@@ -86,7 +86,7 @@ struct Generator {
 /// instructions done.
 @discardableResult
 func compareRunWithStep(_ cpu: () -> MC68040, _ bus: RecordingBus, counts: () -> Int, instructions: Int,
-                     _ comment: Comment) -> Int {
+                     _ comment: Comment, routines: any M68KHostRoutines = NoHostRoutines(), writesOnly: Bool = false) -> Int {
     // Two processors made alike and not one copied: copies share their translation cache.
     var batched = cpu(), stepped = cpu()
     var batchedBus = bus, steppedBus = bus
@@ -94,7 +94,7 @@ func compareRunWithStep(_ cpu: () -> MC68040, _ bus: RecordingBus, counts: () ->
     while total < instructions {
         var executed = -1
         var thrown: (any Error)?, expected: (any Error)?
-        do { try batched.run(memory: &batchedBus, instructions: counts(), executed: &executed) } catch { thrown = error }
+        do { try batched.run(memory: &batchedBus, instructions: counts(), executed: &executed, routines: routines) } catch { thrown = error }
         var done = 0
         do {
             while done < executed {
@@ -119,9 +119,12 @@ func compareRunWithStep(_ cpu: () -> MC68040, _ bus: RecordingBus, counts: () ->
             Issue.record("after \(total) instructions the processors or memories differ: \(comment)")
             return total
         }
-        guard batchedBus.log == steppedBus.log else {
-            let first = zip(batchedBus.log, steppedBus.log).enumerated().first { $0.element.0 != $0.element.1 }
-            Issue.record("after \(total) instructions the accesses differ (\(batchedBus.log.count) and \(steppedBus.log.count), first \(String(describing: first))): \(comment)")
+        // A host routine need not repeat the reads of its own instruction words.
+        let batchedLog = writesOnly ? batchedBus.log.filter(\.write) : batchedBus.log
+        let steppedLog = writesOnly ? steppedBus.log.filter(\.write) : steppedBus.log
+        guard batchedLog == steppedLog else {
+            let first = zip(batchedLog, steppedLog).enumerated().first { $0.element.0 != $0.element.1 }
+            Issue.record("after \(total) instructions the accesses differ (\(batchedLog.count) and \(steppedLog.count), first \(String(describing: first))): \(comment)")
             return total
         }
         if thrown != nil { break }
