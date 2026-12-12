@@ -13,8 +13,8 @@ private let synchronizationPrograms: [[UInt16]] = [
     [0x0CFC, 0x8080, 0x90C1], [0x0EFC, 0x8080, 0x90C1], // CAS2
     [0xF488], [0xF490], [0xF498],       // CINVL/P/A
     [0xF4A8], [0xF4B0], [0xF4B8],       // CPUSHL/P/A
-    [0xF500], [0xF508], [0xF510], [0xF518], // PFLUSH variants
-    [0xF548], [0xF568]                  // PTESTW / PTESTR
+    [0xF548], [0xF568],                 // PTESTW / PTESTR
+    [0xF500], [0xF508], [0xF510], [0xF518] // PFLUSH variants
 ]
 
 private func synchronizationSetup(_ words: [UInt16]) throws -> (MC68040, TestBus) {

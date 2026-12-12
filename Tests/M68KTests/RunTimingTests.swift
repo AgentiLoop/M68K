@@ -10,13 +10,12 @@ private struct FlatBus: M68KBus {
     mutating func readByte(at a: UInt32) throws -> UInt8 { ram[Int(a & 0xFFFFF)] }
     mutating func readWord(at a: UInt32) throws -> UInt16 { let o = Int(a & 0xFFFFE); return UInt16(ram[o]) << 8 | UInt16(ram[o + 1]) }
     mutating func readLong(at a: UInt32) throws -> UInt32 {
-        let o = Int(a & 0xFFFFC); return UInt32(ram[o]) << 24 | UInt32(ram[o + 1]) << 16 | UInt32(ram[o + 2]) << 8 | UInt32(ram[o + 3])
+        ram.withUnsafeBytes { UInt32(bigEndian: $0.loadUnaligned(fromByteOffset: Int(a & 0xFFFFC), as: UInt32.self)) }
     }
     mutating func writeByte(_ v: UInt8, at a: UInt32) throws { ram[Int(a & 0xFFFFF)] = v }
     mutating func writeWord(_ v: UInt16, at a: UInt32) throws { let o = Int(a & 0xFFFFE); ram[o] = UInt8(v >> 8); ram[o + 1] = UInt8(v & 0xFF) }
     mutating func writeLong(_ v: UInt32, at a: UInt32) throws {
-        let o = Int(a & 0xFFFFC)
-        ram[o] = UInt8(v >> 24); ram[o + 1] = UInt8(truncatingIfNeeded: v >> 16); ram[o + 2] = UInt8(truncatingIfNeeded: v >> 8); ram[o + 3] = UInt8(truncatingIfNeeded: v)
+        ram.withUnsafeMutableBytes { $0.storeBytes(of: v.bigEndian, toByteOffset: Int(a & 0xFFFFC), as: UInt32.self) }
     }
 }
 
