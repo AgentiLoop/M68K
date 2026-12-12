@@ -538,16 +538,15 @@ public struct MC68000: Equatable, Sendable {
             result = high << 4 | low & 0x0F
             overflow = binary & ~result & 0x80 != 0
         } else {
-            // A digit at a time: a digit sum above 9 steps over the six unused codes and
-            // carries into the next digit. Operands need not be valid BCD. V is set when
-            // the decimal result has bit 7 and the plain binary sum does not.
+            // The plain binary sum, then a decimal adjust: 6 more when the units digits
+            // came to more than 9, and $60 more (with C and X) when the adjusted sum is
+            // past $9F. Operands need not be valid BCD. V is set when the decimal result
+            // has bit 7 and the plain binary sum does not.
             binary = d + s + x
-            var low = (d & 0x0F) + (s & 0x0F) + x
-            if low > 9 { low += 6 }
-            var high = (d >> 4) + (s >> 4) + (low >> 4)
-            carry = high > 9
-            if carry { high += 6 }
-            result = high << 4 | low & 0x0F
+            result = binary
+            if (d & 0x0F) + (s & 0x0F) + x > 9 { result += 0x06 }
+            carry = result > 0x9F
+            if carry { result += 0x60 }
             overflow = ~binary & result & 0x80 != 0
         }
         result &= 0xFF
