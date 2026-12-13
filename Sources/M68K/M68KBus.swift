@@ -43,6 +43,11 @@ public protocol M68KBus {
     /// instruction that set it; the machine clears it. A bus that never sets it (the
     /// default) must do such work some other way, or call `step` per instruction.
     var needsAttention: Bool { get }
+    /// Told by `MC68040.run` before each instruction of a run: how many of the run's
+    /// instructions are done. A machine that lets device time fall behind during a run can
+    /// bring it up to exactly this instruction when a device is touched. The default does
+    /// nothing.
+    mutating func runProgress(_ executed: Int)
 }
 
 extension M68KBus {
@@ -56,6 +61,7 @@ extension M68KBus {
     }
     @inlinable public mutating func selectTranslation(supervisor: Bool) -> Bool? { nil }
     @inlinable public var needsAttention: Bool { false }
+    @inlinable public mutating func runProgress(_ executed: Int) {}
 }
 
 /// Word and long accesses as the 68000 makes them: an odd address is an address error and

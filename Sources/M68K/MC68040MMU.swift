@@ -244,6 +244,7 @@ public struct MC68040TranslatingBus<Base: M68KBus>: M68KBus {
         base.pointee.acknowledgeBreakpoint(number)
     }
     @inlinable public var needsAttention: Bool { base.pointee.needsAttention }
+    @inlinable public mutating func runProgress(_ executed: Int) { base.pointee.runProgress(executed) }
 
     /// MC68040UM 3.2.5/Table 3-2: alternate spaces bypass both TTRs and tables.
     /// The MC68030 retains its existing privilege-based translation behavior.

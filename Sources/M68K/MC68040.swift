@@ -313,6 +313,7 @@ public struct MC68040: Equatable, Sendable {
                     let fast = FastPath.shared.table
                     while true {
                         instructionAddress = cpu.programCounter
+                        bus.runProgress(executed)
                         // Without tracing the instruction word is read here, and the common
                         // simple instructions are run by `executeFast`.
                         if cpu.status & 0xC000 == 0 && !cpu.stopped && !cpu.tracePending {
