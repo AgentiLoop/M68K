@@ -21,6 +21,21 @@ public struct MC68040TranslationFault: Error, Equatable {
     }
 }
 
+/// A store held back by a translation fault (`MC68040TranslatingBus.translateWrite`), and the
+/// error its completed instruction then throws to take the access-error exception.
+public struct MC68040PendingWrite: Error, Equatable {
+    public let fault: MC68040TranslationFault
+    public let value: UInt32
+    /// 1, 2 or 4 bytes.
+    public let size: UInt32
+
+    @inlinable public init(fault: MC68040TranslationFault, value: UInt32, size: UInt32) {
+        self.fault = fault
+        self.value = value
+        self.size = size
+    }
+}
+
 /// Host cache of completed page walks; shared by copies of a CPU value, flushed whenever
 /// TC, a root pointer or a TTR changes and by PFLUSH. Equality ignores it.
 public final class MC68040TranslationCache: Equatable, @unchecked Sendable {
@@ -108,6 +123,9 @@ public struct MC68040TranslatingBus<Base: M68KBus>: M68KBus {
     @usableFromInline let extended: Bool
     @usableFromInline let control: UInt32
     @usableFromInline let extendedRoots: (cpu: UInt64, supervisor: UInt64)
+    /// See `translateWrite`; set by `step` and `run` for an MC68040 with TC.E set.
+    @usableFromInline var defersWriteFaults = false
+    @usableFromInline var pendingWrite: MC68040PendingWrite?
 
     @inlinable init(base: UnsafeMutablePointer<Base>, cpu: MC68040, supervisor: Bool, enabled: Bool = true) {
         self.base = base
@@ -231,13 +249,30 @@ public struct MC68040TranslatingBus<Base: M68KBus>: M68KBus {
         try base.pointee.readLong(at: translate(address, write: false))
     }
     @inlinable @inline(__always) public mutating func writeByte(_ value: UInt8, at address: UInt32) throws {
-        try base.pointee.writeByte(value, at: translate(address, write: true))
+        guard let physical = try translateWrite(address, value: UInt32(value), size: 1) else { return }
+        try base.pointee.writeByte(value, at: physical)
     }
     @inlinable @inline(__always) public mutating func writeWord(_ value: UInt16, at address: UInt32) throws {
-        try base.pointee.writeWord(value, at: translate(address, write: true))
+        guard let physical = try translateWrite(address, value: UInt32(value), size: 2) else { return }
+        try base.pointee.writeWord(value, at: physical)
     }
     @inlinable @inline(__always) public mutating func writeLong(_ value: UInt32, at address: UInt32) throws {
-        try base.pointee.writeLong(value, at: translate(address, write: true))
+        guard let physical = try translateWrite(address, value: value, size: 4) else { return }
+        try base.pointee.writeLong(value, at: physical)
+    }
+
+    /// MC68040UM 8.4.6.5, page fault example 5: a store whose translation faults does not
+    /// abort its instruction; it waits in a write-back register (WB2) that the access-error
+    /// handler completes. With `defersWriteFaults`, the first such store of an instruction is
+    /// kept in `pendingWrite` (nil is returned, nothing is written) and the instruction runs on.
+    /// A second faulting store still throws, so the instruction restarts as before.
+    @inlinable @inline(__always) mutating func translateWrite(_ address: UInt32, value: UInt32, size: UInt32) throws -> UInt32? {
+        guard defersWriteFaults else { return try translate(address, write: true) }
+        do { return try translate(address, write: true) } catch let fault as MC68040TranslationFault {
+            guard pendingWrite == nil else { throw fault }
+            pendingWrite = MC68040PendingWrite(fault: fault, value: value, size: size)
+            return nil
+        }
     }
     @inlinable public mutating func resetDevices() { base.pointee.resetDevices() }
     @inlinable public mutating func acknowledgeBreakpoint(_ number: UInt8) -> UInt16? {

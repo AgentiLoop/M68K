@@ -121,10 +121,17 @@ func mc68040AccessErrorStatusWordNamesTheFaultedSpace(fault: AccessErrorCase, ru
         try cpu.step(memory: &bus)
     }
     let frame = 0x5000 - 60
+    // A store whose translation faults completes its instruction (MC68040UM 8.4.6.5, page
+    // fault example 5): the frame holds the next PC and the store waits in WB2.
+    let heldStore = fault.status & 0x0500 == 0x0400
+    let start: UInt32 = fault.user ? 0x1000 : 0x100
     #expect(cpu.programCounter == 0x800 && cpu.interruptStackPointer == UInt32(frame), "\(fault)")
-    #expect(cpu.statusRegister == 0x2000, "\(fault)")
-    #expect(get16(bus.inner, frame) == (fault.user ? 0x0000 : 0x2000), "\(fault)")
-    #expect(get32(bus.inner, frame + 2) == (fault.user ? 0x1000 : 0x100), "\(fault)")
+    #expect(cpu.statusRegister & 0xFF00 == 0x2000, "\(fault)")
+    #expect(get16(bus.inner, frame) & 0xFF00 == (fault.user ? 0x0000 : 0x2000), "\(fault)")
+    #expect(get32(bus.inner, frame + 2) == start + (heldStore ? UInt32(fault.program.count * 2) : 0), "\(fault)")
+    #expect(get16(bus.inner, frame + 16) == (heldStore ? 0x80 | fault.status & 7 : 0), "\(fault)")
+    #expect(get32(bus.inner, frame + 32) == (heldStore ? fault.address : 0), "\(fault)")
+    #expect(get32(bus.inner, frame + 36) == (heldStore ? 0xCAFE_BABE : 0), "\(fault)")
     #expect(get16(bus.inner, frame + 6) == 0x7008, "\(fault)")
     #expect(get16(bus.inner, frame + 12) & 0xFF9F == fault.status, "\(fault)")
     #expect(get32(bus.inner, frame + 20) == fault.address, "\(fault)")

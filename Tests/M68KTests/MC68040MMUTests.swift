@@ -51,7 +51,9 @@ private func mmuBus() -> TestBus {
     try cpu.step(memory: &bus)
     #expect(cpu.programCounter == 0x8000 && cpu[address: 7] == 0x5000 - 60)
     #expect(bus.ram[0x5000 - 60 + 6] == 0x70 && bus.ram[0x5000 - 60 + 7] == 0x08)
-    #expect(get32(bus, 0x5000 - 60 + 2) == 0x1004 && get32(bus, 0x5000 - 60 + 20) == 0x2000)
+    // The store completes its instruction and waits in WB2 (MC68040UM 8.4.6.5): next PC.
+    #expect(get32(bus, 0x5000 - 60 + 2) == 0x1006 && get32(bus, 0x5000 - 60 + 20) == 0x2000)
+    #expect(get32(bus, 0x5000 - 60 + 32) == 0x2000 && get32(bus, 0x5000 - 60 + 36) == 0xCAFE_BABE)
     #expect(get32(bus, 0x6000) == 0)
     cpu.programCounter = 0x1000
     cpu[address: 7] = 0x5000

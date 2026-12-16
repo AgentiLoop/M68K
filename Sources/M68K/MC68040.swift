@@ -259,7 +259,9 @@ public struct MC68040: Equatable, Sendable {
         let instructionAddress = programCounter
         do {
             try translated(memory: &memory, supervisor: status & 0x2000 != 0) { cpu, bus in
+                bus.defersWriteFaults = cpu.model == .mc68040 && bus.enabled
                 try cpu.execute(memory: &bus)
+                if let pending = bus.pendingWrite { throw pending }
                 cpu.instructionException = 0
                 guard cpu.tracePending else { return }
                 // Trace (MC68040UM 8.2.? / 8.4.2): format $2 frame, vector 9, stacking the next
@@ -275,6 +277,11 @@ public struct MC68040: Equatable, Sendable {
         } catch let fault as MC68040TranslationFault {
             try takeAccessFault(address: fault.address, write: fault.isWrite, pc: instructionAddress, memory: &memory,
                                 translationSupervisor: fault.supervisor)
+        } catch let pending as MC68040PendingWrite {
+            // The instruction completed: the frame holds the next PC and the store in WB2.
+            instructionException = 0
+            try takeAccessFault(address: pending.fault.address, write: true, pc: programCounter, memory: &memory,
+                                translationSupervisor: pending.fault.supervisor, pendingWrite: pending)
         }
     }
 
@@ -311,6 +318,8 @@ public struct MC68040: Equatable, Sendable {
                     let context = cpu.status & 0x2700
                     let epoch = bus.cache.epoch
                     let fast = FastPath.shared.table
+                    let defers = cpu.model == .mc68040 && bus.enabled
+                    bus.defersWriteFaults = defers
                     while true {
                         instructionAddress = cpu.programCounter
                         bus.runProgress(executed)
@@ -321,18 +330,34 @@ public struct MC68040: Equatable, Sendable {
                             do { fetched = .success(try bus.readAlignedWord(at: instructionAddress)) }
                             catch { fetched = .failure(error) }
                             if case .success(let opcode) = fetched {
-                                if routines.claims(opcode),
-                                   try cpu.runHostRoutine(routines, opcode: opcode, memory: &bus, limit: count - executed,
-                                                          executed: &executed, at: &instructionAddress) {
-                                    if cpu.status & 0x2700 != context || cpu.stopped || bus.needsAttention {
-                                        interrupted = true
-                                        return
+                                var storeFaulted = false
+                                if routines.claims(opcode) {
+                                    // A routine cannot hold a store back: when one of its stores
+                                    // faults, the instruction it stopped at runs again below as
+                                    // `step` would run it.
+                                    bus.defersWriteFaults = false
+                                    let ran: Bool
+                                    do {
+                                        ran = try cpu.runHostRoutine(routines, opcode: opcode, memory: &bus, limit: count - executed,
+                                                                     executed: &executed, at: &instructionAddress)
+                                    } catch let fault as MC68040TranslationFault where defers && fault.isWrite {
+                                        ran = false
+                                        storeFaulted = true
                                     }
-                                    if executed >= count || bus.cache.epoch != epoch { return }
-                                    continue
+                                    bus.defersWriteFaults = defers
+                                    if ran {
+                                        if cpu.status & 0x2700 != context || cpu.stopped || bus.needsAttention {
+                                            interrupted = true
+                                            return
+                                        }
+                                        if executed >= count || bus.cache.epoch != epoch { return }
+                                        continue
+                                    }
                                 }
-                                let kind = fast[Int(opcode)]
-                                if kind != 0 {
+                                let kind = storeFaulted ? 0 : fast[Int(opcode)]
+                                if storeFaulted {
+                                    try cpu.execute(memory: &bus)
+                                } else if kind != 0 {
                                     try cpu.executeFast(opcode, kind: kind, memory: &bus)
                                 } else {
                                     try cpu.execute(memory: &bus, fetched: fetched)
@@ -343,6 +368,7 @@ public struct MC68040: Equatable, Sendable {
                         } else {
                             try cpu.execute(memory: &bus)
                         }
+                        if let pending = bus.pendingWrite { throw pending }
                         cpu.instructionException = 0
                         if cpu.tracePending {
                             cpu.tracePending = false
@@ -369,6 +395,12 @@ public struct MC68040: Equatable, Sendable {
                                     translationSupervisor: fault.supervisor)
                 executed += 1
                 return
+            } catch let pending as MC68040PendingWrite {
+                instructionException = 0
+                try takeAccessFault(address: pending.fault.address, write: true, pc: programCounter, memory: &memory,
+                                    translationSupervisor: pending.fault.supervisor, pendingWrite: pending)
+                executed += 1
+                return
             }
             if interrupted { return }
         }
@@ -385,8 +417,10 @@ public struct MC68040: Equatable, Sendable {
     }
 
     /// `translationSupervisor` is the space a translation fault searched, nil for a bus error.
+    /// `pendingWrite` is a store held back by a completed instruction (`pc` is then the next one).
     @inlinable mutating func takeAccessFault<Bus: M68KBus>(address: UInt32, write: Bool, pc: UInt32, memory: inout Bus,
-                                                          translationSupervisor: Bool? = nil) throws {
+                                                          translationSupervisor: Bool? = nil,
+                                                          pendingWrite: MC68040PendingWrite? = nil) throws {
         let user = status & 0x2000 == 0
         try translated(memory: &memory, supervisor: true) { cpu, bus in
             if cpu.model != .mc68040 {
@@ -408,9 +442,19 @@ public struct MC68040: Equatable, Sendable {
             // A translation fault names the space it searched: MOVES takes that from SFC/DFC
             // (Table 3-2), not from S in SR. A bus error still reports the privilege level.
             let userSpace = translationSupervisor.map { !$0 } ?? user
-            let ssw: UInt16 = (translationSupervisor == nil ? 0 : 0x0400) | (write ? 0 : 0x0100) | 0x0020 | (userSpace ? 1 : 5)
+            let tm: UInt16 = userSpace ? 1 : 5
+            // SIZE (bits 6-5): 01 byte, 10 word, 00 long.
+            let size: UInt16 = pendingWrite.map { $0.size == 1 ? 1 : $0.size == 2 ? 2 : 0 } ?? 1
+            let ssw: UInt16 = (translationSupervisor == nil ? 0 : 0x0400) | (write ? 0 : 0x0100) | size << 5 | tm
             try Self.writeOperandWord(ssw, at: stack &+ 12, memory: &bus)
             try Self.writeOperandLong(address, at: stack &+ 20, memory: &bus)
+            if let pendingWrite {
+                // MC68040UM 8.4.6.3/8.4.6.5, page fault example 5: WB1S stays 0 and WB2 holds the
+                // faulted store (V, SIZE, TT normal, TM), its address and register-aligned data.
+                try Self.writeOperandWord(0x80 | size << 5 | tm, at: stack &+ 16, memory: &bus)
+                try Self.writeOperandLong(address, at: stack &+ 32, memory: &bus)
+                try Self.writeOperandLong(pendingWrite.value, at: stack &+ 36, memory: &bus)
+            }
             cpu.programCounter = try Self.readOperandLong(at: cpu.vectorBaseRegister &+ 8, memory: &bus)
             cpu[address: 7] = stack
         }
