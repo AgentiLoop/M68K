@@ -1,0 +1,116 @@
+import Testing
+@testable import M68K
+
+#if arch(arm64)
+// MC68040BlockCompiler against the interpreter: every opcode it compiles, alone, on registers
+// chosen to reach each condition code, and then random runs of them. Registers, PC and SR
+// (all of CCR) must come out the same.
+
+private let edges: [UInt32] = [0, 1, 2, 0x7F, 0x80, 0xFF, 0x100, 0x7FFF, 0x8000, 0xFFFF, 0x1_0000,
+                               0x7FFF_FFFF, 0x8000_0000, 0x8000_0001, 0xFFFF_FFFE, 0xFFFF_FFFF,
+                               0x1234_5678, 0x89AB_CDEF, 0x0000_7F80, 0xFF00_00FF]
+
+private struct Random {
+    var state: UInt64
+    mutating func next() -> UInt64 {
+        state = state &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
+        return state >> 11
+    }
+    mutating func below(_ bound: Int) -> Int { Int(next() % UInt64(bound)) }
+    mutating func register() -> UInt32 {
+        below(3) == 0 ? UInt32(truncatingIfNeeded: next()) : edges[below(edges.count)]
+    }
+}
+
+private let compiled: [UInt16] = (0...0xFFFF).map(UInt16.init).filter(MC68040BlockCompiler.compiles)
+private let origin: UInt32 = 0x1000
+
+private func machine(_ program: [UInt16], _ random: inout Random) -> (MC68040, TestBus) {
+    var bus = TestBus()
+    for (index, word) in program.enumerated() {
+        bus.ram[Int(origin) + index * 2] = UInt8(word >> 8)
+        bus.ram[Int(origin) + index * 2 + 1] = UInt8(word & 0xFF)
+    }
+    var cpu = MC68040()
+    for index in 0..<8 { cpu[data: index] = random.register() }
+    for index in 0..<7 { cpu[address: index] = random.register() }
+    cpu.userStackPointer = random.register()
+    cpu.interruptStackPointer = random.register()
+    cpu.masterStackPointer = random.register()
+    cpu.statusRegister = [0x2700, 0x0000, 0x3700][random.below(3)] | UInt16(random.below(32))
+    cpu.programCounter = origin
+    return (cpu, bus)
+}
+
+/// Nil when both agree; otherwise what differed.
+private func compare(_ program: [UInt16], arena: CodeArena, _ random: inout Random) throws -> String? {
+    let (code, count) = MC68040BlockCompiler.assemble(program)
+    guard count == program.count else { return "compiled \(count) of \(program.count)" }
+    let entry = unsafeBitCast(arena.install(code), to: MC68040BlockCompiler.Entry.self)
+    var (expected, bus) = machine(program, &random)
+    let block = MC68040RegisterBlock()
+    block.load(from: expected)
+    var actual = expected
+    for _ in program { try expected.step(memory: &bus) }
+    guard entry(block.base) == UInt32(count) else { return "wrong count" }
+    block.store(into: &actual)
+    if actual == expected { return nil }
+    let d = (0..<8).filter { actual[data: $0] != expected[data: $0] }.map { "D\($0)" }
+    let a = (0..<8).filter { actual[address: $0] != expected[address: $0] }.map { "A\($0)" }
+    let sr = actual.statusRegister == expected.statusRegister ? "" :
+        " SR \(String(expected.statusRegister, radix: 16)) vs \(String(actual.statusRegister, radix: 16))"
+    return (d + a).joined(separator: ",") + sr + (actual.programCounter == expected.programCounter ? "" : " PC")
+}
+
+@Test func compiledOpcodesCoverTheRegisterInstructions() {
+    // MOVEQ alone is 2,048 opcodes; every family here together is 5,888.
+    #expect(compiled.count == 5_888)
+    for opcode: UInt16 in [0x7001, 0x2001, 0x3041, 0x5281, 0x5348, 0xD081, 0x9282, 0xB081, 0xB181,
+                           0xC081, 0x8081, 0xD1C1, 0x93C8, 0xB1C9, 0xC141, 0xC149, 0xC189,
+                           0x4280, 0x4480, 0x4680, 0x4A80, 0x4840, 0x4880, 0x48C0, 0x49C0] {
+        #expect(MC68040BlockCompiler.compiles(opcode), "\(String(opcode, radix: 16))")
+    }
+    // Not register-only, or not one word: memory operands, branches, ADDX, MUL, DIV, ABCD,
+    // CMPM, MOVE to SR, immediates with extension words.
+    for opcode: UInt16 in [0x2010, 0x2081, 0x6000, 0x51C8, 0xD181, 0xC0C1, 0x80C1, 0xC101, 0xB188,
+                           0x46C0, 0x203C, 0x4E75, 0x4E71, 0xE188] {
+        #expect(!MC68040BlockCompiler.compiles(opcode), "\(String(opcode, radix: 16))")
+    }
+}
+
+@Test func everyCompiledOpcodeMatchesTheInterpreter() throws {
+    let arena = try #require(CodeArena())
+    var random = Random(state: 0x6804_0001)
+    var failures: [String] = []
+    for opcode in compiled {
+        for _ in 0..<6 {
+            if let difference = try compare([opcode], arena: arena, &random) {
+                failures.append("\(String(opcode, radix: 16)): \(difference)")
+                break
+            }
+        }
+        if failures.count >= 20 { break }
+    }
+    #expect(failures.isEmpty, "\(failures.joined(separator: "\n"))")
+}
+
+@Test func randomRunsMatchTheInterpreter() throws {
+    let arena = try #require(CodeArena())
+    var random = Random(state: 0x6804_0002)
+    var failures: [String] = []
+    for _ in 0..<4_000 {
+        let program = (0..<(1 + random.below(MC68040BlockCompiler.maxInstructions))).map { _ in compiled[random.below(compiled.count)] }
+        if let difference = try compare(program, arena: arena, &random) {
+            failures.append(program.map { String($0, radix: 16) }.joined(separator: " ") + ": " + difference)
+            if failures.count >= 5 { break }
+        }
+    }
+    #expect(failures.isEmpty, "\(failures.joined(separator: "\n"))")
+}
+
+@Test func assemblyStopsAtTheFirstInstructionItDoesNotCompile() {
+    #expect(MC68040BlockCompiler.assemble([0x7001, 0x5280, 0x6000, 0x7002]).count == 2)
+    #expect(MC68040BlockCompiler.assemble([0x4E75]).count == 0)
+    #expect(MC68040BlockCompiler.assemble([UInt16](repeating: 0x5280, count: 100)).count == MC68040BlockCompiler.maxInstructions)
+}
+#endif
