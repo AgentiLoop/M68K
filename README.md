@@ -489,6 +489,27 @@ halting the CPU. Setting `cpu.stopsOnAddressError = true` throws
 `CPUError.addressError` instead, as the fault-preservation tests do. The core
 has no bus-error exception: an error thrown by the bus is rethrown from `step`.
 
+## Manual references
+
+Each source file starts with a `// Manual:` comment naming the Motorola manual
+sections it implements. The abbreviations are Motorola's own document names,
+taken from the manuals' order numbers; they do not come from any other emulator.
+
+| Abbreviation | Motorola manual |
+|---|---|
+| MC68040UM | MC68040 User's Manual (MC68040UM/AD) |
+| M68000PRM | M68000 Family Programmer's Reference Manual (official order number M68000PM/AD; PRM is the common short form) |
+| MC68000UM | M68000 8-/16-/32-Bit Microprocessors User's Manual |
+| MC68030UM | MC68030 Enhanced 32-Bit Microprocessor User's Manual (MC68030UM/AD) |
+| MC68881UM | MC68881/MC68882 Floating-Point Coprocessor User's Manual (MC68881UM/AD) |
+
+The MC68000UM citations in `MC68000.swift` (tables 8-1 to 8-14, section 6.3.9.1)
+predate the `// Manual:` headers. The section numbers in those headers (for
+example MC68040UM section 3 for the MMU, section 7 for bus operation, section 8
+for exceptions; M68000PRM section 4 for integer instructions) follow the
+manuals' usual layout but have not yet been checked page by page against copies
+of the manuals.
+
 ## License
 
 M68K is released under the MIT License; see [LICENSE](LICENSE). Created by Todd Bruss
