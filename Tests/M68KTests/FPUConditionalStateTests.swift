@@ -42,7 +42,7 @@ private func install(_ words: [UInt16], in bus: inout TestBus, at address: UInt3
         #expect(cpu.floatingPointInstructionAddress == 0xABCD)
         try cpu.step(memory: &bus)
         let expected: UInt32 = configuration == 4 ? 0 : configuration % 2 == 0 ? 0x1F18_0000 : 0x1F38_0000
-        #expect(try bus.readLong(at: 0x3000) == expected)
+        #expect(try bus.longRead(at: 0x3000) == expected)
     }
 }
 
@@ -62,7 +62,7 @@ private func install(_ words: [UInt16], in bus: inout TestBus, at address: UInt3
         try cpu.step(memory: &bus)
         try cpu.step(memory: &bus)
         let expected: UInt32 = configuration == 4 ? 0 : configuration % 2 == 0 ? 0x1F18_0000 : 0x1F38_0000
-        #expect(try bus.readLong(at: 0x4000) == expected)
+        #expect(try bus.longRead(at: 0x4000) == expected)
     }
 }
 
@@ -77,8 +77,8 @@ private func install(_ words: [UInt16], in bus: inout TestBus, at address: UInt3
     cpu[address: 0] = 0x3000
     try cpu.step(memory: &bus)
     #expect(cpu.programCounter == 0x2000)
-    #expect(try bus.readLong(at: 0x7FF6) == 0x1004)
+    #expect(try bus.longRead(at: 0x7FF6) == 0x1004)
     try cpu.step(memory: &bus)
     let expected: UInt32 = configuration == 4 ? 0 : configuration % 2 == 0 ? 0x1F18_0000 : 0x1F38_0000
-    #expect(try bus.readLong(at: 0x3000) == expected)
+    #expect(try bus.longRead(at: 0x3000) == expected)
 }

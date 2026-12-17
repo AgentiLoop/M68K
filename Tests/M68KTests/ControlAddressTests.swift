@@ -44,7 +44,7 @@ private func controlMemory(_ words: [UInt16], at address: UInt32 = 0x100) throws
                     }
                     try cpu.step(memory: &memory)
                     #expect(cpu == expected)
-                    #expect(try memory.readLong(at: stack - 4) == (base == 0x4E80 ? returnAddress : 0xDEADBEEF))
+                    #expect(try memory.longRead(at: stack - 4) == (base == 0x4E80 ? returnAddress : 0xDEADBEEF))
                 }
             }
         }
@@ -100,7 +100,7 @@ private func controlMemory(_ words: [UInt16], at address: UInt32 = 0x100) throws
             expected.programCounter = item.target
             try cpu.step(memory: &memory)
             #expect(cpu == expected)
-            #expect(try memory.readLong(at: 0x7FC) == UInt32(0x100 + item.words.count * 2))
+            #expect(try memory.longRead(at: 0x7FC) == UInt32(0x100 + item.words.count * 2))
         }
     }
 }
@@ -123,7 +123,7 @@ private func controlMemory(_ words: [UInt16], at address: UInt32 = 0x100) throws
                 try cpu.step(memory: &memory)
             }
             #expect(cpu == before)
-            #expect(try memory.readLong(at: 0x3FC) == 0xDEADBEEF)
+            #expect(try memory.longRead(at: 0x3FC) == 0xDEADBEEF)
         }
     }
 }
@@ -145,7 +145,7 @@ private func controlMemory(_ words: [UInt16], at address: UInt32 = 0x100) throws
                     try cpu.step(memory: &memory)
                 }
                 #expect(cpu == before)
-                #expect(try memory.readLong(at: 0x3FC) == 0xDEADBEEF)
+                #expect(try memory.longRead(at: 0x3FC) == 0xDEADBEEF)
             }
         }
     }
@@ -181,7 +181,7 @@ private func controlMemory(_ words: [UInt16], at address: UInt32 = 0x100) throws
         // JSR fetches from its target before it pushes, so an odd target pushes nothing.
         let pushes = opcode == 0x4EB9 && target & 1 == 0
         #expect(cpu[address: 7] == (pushes ? 0x3FC : 0x400))
-        if pushes { #expect(try memory.readLong(at: 0x3FC) == 0x106) }
+        if pushes { #expect(try memory.longRead(at: 0x3FC) == 0x106) }
         let before = cpu
         #expect(throws: error) { try cpu.step(memory: &memory) }
         #expect(cpu == before)
@@ -212,7 +212,7 @@ private func controlMemory(_ words: [UInt16], at address: UInt32 = 0x100) throws
             #expect(cpu.programCounter == (opcode == 0x4EB9 ? 0x12345678 : 6))
             if opcode != 0x4EFA {
                 #expect(cpu[address: 7] == 0x3FC)
-                #expect(try memory.readLong(at: 0x3FC) == (opcode == 0x4EB9 ? 2 : 0))
+                #expect(try memory.longRead(at: 0x3FC) == (opcode == 0x4EB9 ? 2 : 0))
             }
         }
     }
@@ -236,5 +236,5 @@ private func controlMemory(_ words: [UInt16], at address: UInt32 = 0x100) throws
     #expect(cpu[address: 0] == 0x10C)
     #expect(cpu[address: 7] == 0x800)
     #expect(cpu.programCounter == 0x112)
-    #expect(try memory.readLong(at: 0x7FC) == 0x106)
+    #expect(try memory.longRead(at: 0x7FC) == 0x106)
 }

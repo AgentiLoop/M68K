@@ -117,7 +117,7 @@ private struct Cache040Bus: M68KBus {
         guard let word = words[address] else { throw Fault.access }
         return word
     }
-    mutating func readLong(at address: UInt32) throws -> UInt32 {
+    mutating func longRead(at address: UInt32) throws -> UInt32 {
         try record(address)
         guard let high = words[address], let low = words[address &+ 2] else { throw Fault.access }
         return UInt32(high) << 16 | UInt32(low)

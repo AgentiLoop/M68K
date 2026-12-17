@@ -54,7 +54,7 @@ import M68K
                 try cpu.step(memory: &bus)
                 #expect(cpu.programCounter == 0x2000 && cpu.userStackPointer == 0x3000)
                 #expect(cpu.interruptStackPointer == 0x7FF8)
-                #expect(try bus.readLong(at: 0x7FFA) == 0x1000)
+                #expect(try bus.longRead(at: 0x7FFA) == 0x1000)
                 #expect(try bus.readWord(at: 0x7FFE) == 14 * 4)
             }
         }
@@ -92,8 +92,8 @@ import M68K
     try cpu.step(memory: &bus)
     #expect(cpu.programCounter == 0x3000 && cpu.userStackPointer == 0x6018)
     #expect(cpu.interruptStackPointer == 0x7FF4)
-    #expect(try bus.readLong(at: 0x7FF6) == 0x2000)
-    #expect(try bus.readLong(at: 0x7FFC) == 0x1000)
+    #expect(try bus.longRead(at: 0x7FF6) == 0x2000)
+    #expect(try bus.longRead(at: 0x7FFC) == 0x1000)
 }
 
 // MC68020UM 9.7–9.8: type $00, option 000, 24-byte module frame.
@@ -120,9 +120,9 @@ import M68K
     #expect(try bus.readWord(at: 0x7FE8) == 0)
     #expect(try bus.readWord(at: 0x7FEA) == 0x15)
     #expect(try bus.readWord(at: 0x7FEC) == 6)
-    #expect(try bus.readLong(at: 0x7FF0) == 0x3000)
-    #expect(try bus.readLong(at: 0x7FF4) == 0x1004)
-    #expect(try bus.readLong(at: 0x7FF8) == 0x1234_5678)
+    #expect(try bus.longRead(at: 0x7FF0) == 0x3000)
+    #expect(try bus.longRead(at: 0x7FF4) == 0x1004)
+    #expect(try bus.longRead(at: 0x7FF8) == 0x1234_5678)
     cpu.statusRegister = 0x2700
     cpu[address: 2] = 0xFFFF_FFFF
     try cpu.step(memory: &bus)

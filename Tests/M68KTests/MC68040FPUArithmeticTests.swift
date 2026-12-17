@@ -37,9 +37,9 @@ private func arithmeticCPU(_ words: [UInt16]) throws -> (MC68040, TestBus) {
     try cpu.step(memory: &bus)
     #expect(cpu.floatingPointStatus == 0x0800_0000 && cpu.floatingPointInstructionAddress == 0x1034)
     try cpu.step(memory: &bus)
-    #expect(try bus.readLong(at: 0x2000) == 0x4001_0000)
-    #expect(try bus.readLong(at: 0x2004) == 0xE000_0000)
-    #expect(try bus.readLong(at: 0x2008) == 0)
+    #expect(try bus.longRead(at: 0x2000) == 0x4001_0000)
+    #expect(try bus.longRead(at: 0x2004) == 0xE000_0000)
+    #expect(try bus.longRead(at: 0x2008) == 0)
 }
 
 @Test func mc68040FPURoundingAndPrecision() throws {
@@ -256,7 +256,7 @@ private func arithmeticCPU(_ words: [UInt16]) throws -> (MC68040, TestBus) {
     try cpu.step(memory: &bus)
     #expect(cpu[data: 2] == 0xC020_0000 && cpu.floatingPointStatus == 0x0800_0008)
     try cpu.step(memory: &bus)
-    #expect(try bus.readLong(at: 0x2010) == 0xC004_0000 && bus.readLong(at: 0x2014) == 0)
+    #expect(try bus.longRead(at: 0x2010) == 0xC004_0000 && bus.longRead(at: 0x2014) == 0)
     #expect(cpu.programCounter == 0x1014 && cpu.floatingPointInstructionAddress == 0x1010)
 
     var flags: UInt32 = 0

@@ -177,8 +177,8 @@ private func run(_ words: [UInt16], steps: Int = 1, setup: (inout MC68000, inout
     }
     var copy = memory
     #expect(cpu[address: 7] == 0x8000 - 16)
-    #expect(try copy.readLong(at: 0x7FF0) == 0xD0)
-    #expect(try copy.readLong(at: 0x7FFC) == 0xA1)
+    #expect(try copy.longRead(at: 0x7FF0) == 0xD0)
+    #expect(try copy.longRead(at: 0x7FFC) == 0xA1)
     var restored = cpu
     restored[data: 0] = 0; restored[data: 1] = 0; restored[address: 0] = 0; restored[address: 1] = 0
     try restored.step(memory: &copy)
@@ -209,8 +209,8 @@ private func run(_ words: [UInt16], steps: Int = 1, setup: (inout MC68000, inout
         cpu[data: 1] = 0x2222_22FF
     }
     var copy = memory
-    #expect(try copy.readLong(at: 0x7FFC) == 0xCAFE)
-    #expect(try copy.readLong(at: 0x7FF0) == 0x1234)
+    #expect(try copy.longRead(at: 0x7FFC) == 0xCAFE)
+    #expect(try copy.longRead(at: 0x7FF0) == 0x1234)
     #expect(cpu[data: 0] == 0x1111_11FF)
     #expect(cpu[data: 1] == 0x2222_2200)
     #expect(cpu[data: 2] & 0xFFFF == 0x2704)
@@ -231,7 +231,7 @@ private func run(_ words: [UInt16], steps: Int = 1, setup: (inout MC68000, inout
     #expect(cpu.statusRegister == 0x2015)
     #expect(cpu.supervisorStackPointer == 0x8000 - 6)
     #expect(try copy.readWord(at: 0x7FFA) == 0x0015)
-    #expect(try copy.readLong(at: 0x7FFC) == 0x102)
+    #expect(try copy.longRead(at: 0x7FFC) == 0x102)
     var back = cpu
     try back.step(memory: &copy)
     #expect(back.programCounter == 0x102)
@@ -260,7 +260,7 @@ private func run(_ words: [UInt16], steps: Int = 1, setup: (inout MC68000, inout
         var copy = memory
         #expect(cpu.programCounter == 0x400 + UInt32(vector) * 4)
         #expect(cpu.statusRegister & 0x2000 != 0)
-        #expect(try copy.readLong(at: 0x7FFC) == stacked)
+        #expect(try copy.longRead(at: 0x7FFC) == stacked)
     }
 }
 
@@ -297,7 +297,7 @@ private func run(_ words: [UInt16], steps: Int = 1, setup: (inout MC68000, inout
     }
     #expect(cpu[data: 0] == 0 && cpu[data: 1] == 4) // carry propagated
     var copy = memory
-    #expect(try copy.readLong(at: 0x310) == UInt32(bitPattern: -2)) // 3 - 5 - X(0)
+    #expect(try copy.longRead(at: 0x310) == UInt32(bitPattern: -2)) // 3 - 5 - X(0)
     #expect(cpu[address: 0] == 0x300 && cpu[address: 1] == 0x310)
     #expect(cpu.statusRegister & 0x1D == 0x19) // X N C set, Z cleared
 }

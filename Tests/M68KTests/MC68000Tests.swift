@@ -151,7 +151,7 @@ private func cpuMemory(_ words: [UInt16], at address: UInt32 = 0x100) throws -> 
             try cpu.step(memory: &memory)
             #expect(cpu.programCounter == 0x108)
             #expect(cpu[address: 7] == sp - 4)
-            #expect(try memory.readLong(at: sp - 4) == returnAddress)
+            #expect(try memory.longRead(at: sp - 4) == returnAddress)
             #expect(cpu.statusRegister == initial.statusRegister)
             try cpu.step(memory: &memory)
             var expected = initial

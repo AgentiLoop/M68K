@@ -151,7 +151,7 @@ private func referenceFlags(_ destination: UInt32, _ source: UInt32, size: Int, 
     cpu[address: 3] = 0x600
 
     try cpu.step(memory: &memory)
-    #expect(try memory.readLong(at: 0x300) == 0x8000_0000)
+    #expect(try memory.longRead(at: 0x300) == 0x8000_0000)
     #expect(cpu[address: 0] == 0x304)
     #expect(cpu.statusRegister == 0x270A) // N and V
 

@@ -21,7 +21,7 @@ private struct LineBus: M68KBus {
     mutating func readWord(at address: UInt32) throws -> UInt16 {
         address == 0 ? 0xF620 : 0x9000 // MOVE16 (A0)+,(A1)+
     }
-    mutating func readLong(at address: UInt32) throws -> UInt32 {
+    mutating func longRead(at address: UInt32) throws -> UInt32 {
         try record(write: false, address: address)
         return words[Int(address / 4)]
     }

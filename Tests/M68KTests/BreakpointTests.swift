@@ -15,7 +15,7 @@ private struct BreakpointBus: M68KBus {
         wordReads.append(address)
         return try memory.readWord(at: address)
     }
-    mutating func readLong(at address: UInt32) throws -> UInt32 { try memory.readLong(at: address) }
+    mutating func longRead(at address: UInt32) throws -> UInt32 { try memory.longRead(at: address) }
     mutating func writeByte(_ value: UInt8, at address: UInt32) throws { try memory.writeByte(value, at: address) }
     mutating func writeWord(_ value: UInt16, at address: UInt32) throws { try memory.writeWord(value, at: address) }
     mutating func writeLong(_ value: UInt32, at address: UInt32) throws { try memory.writeLong(value, at: address) }
@@ -56,7 +56,7 @@ private struct BreakpointBus: M68KBus {
             #expect(cpu.programCounter == 0x2000)
             #expect(cpu[data: 0] == 0)
             #expect(cpu[address: 7] == 0x7FF8)
-            #expect(try bus.memory.readLong(at: 0x7FFA) == 0x1000)
+            #expect(try bus.memory.longRead(at: 0x7FFA) == 0x1000)
             #expect(try bus.memory.readWord(at: 0x7FFE) == 16)
             #expect(bus.acknowledgements == [model == .mc68040 ? 0 : UInt8(number)])
         }
@@ -80,9 +80,9 @@ private struct BreakpointBus: M68KBus {
             #expect(bus.acknowledgements == [7])
             if trace != 0 {
                 #expect(cpu[address: 7] == 0x7FF4)
-                #expect(try bus.memory.readLong(at: 0x7FF6) == 0x1008)
+                #expect(try bus.memory.longRead(at: 0x7FF6) == 0x1008)
                 #expect(try bus.memory.readWord(at: 0x7FFA) == 0x2024)
-                #expect(try bus.memory.readLong(at: 0x7FFC) == 0x1000)
+                #expect(try bus.memory.longRead(at: 0x7FFC) == 0x1000)
             }
         }
     }
@@ -104,7 +104,7 @@ private struct BreakpointBus: M68KBus {
             #expect(cpu.programCounter == 0x3000)
             #expect(cpu.userStackPointer == 0x9000)
             #expect(try bus.memory.readWord(at: 0x7FF8) == 0x0010)
-            #expect(try bus.memory.readLong(at: 0x7FFA) == 0x1000)
+            #expect(try bus.memory.longRead(at: 0x7FFA) == 0x1000)
             #expect(try bus.memory.readWord(at: 0x7FFE) == UInt16(vector * 4))
             #expect(bus.acknowledgements == [3])
         }

@@ -9,7 +9,7 @@ private struct FlatBus: M68KBus {
     var ram = [UInt8](repeating: 0, count: 1 << 20)
     mutating func readByte(at a: UInt32) throws -> UInt8 { ram[Int(a & 0xFFFFF)] }
     mutating func readWord(at a: UInt32) throws -> UInt16 { let o = Int(a & 0xFFFFE); return UInt16(ram[o]) << 8 | UInt16(ram[o + 1]) }
-    mutating func readLong(at a: UInt32) throws -> UInt32 {
+    mutating func longRead(at a: UInt32) throws -> UInt32 {
         ram.withUnsafeBytes { UInt32(bigEndian: $0.loadUnaligned(fromByteOffset: Int(a & 0xFFFFC), as: UInt32.self)) }
     }
     mutating func writeByte(_ v: UInt8, at a: UInt32) throws { ram[Int(a & 0xFFFFF)] = v }

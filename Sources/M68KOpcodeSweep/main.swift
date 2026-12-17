@@ -32,7 +32,7 @@ struct Memory: M68KBus {
     mutating func readWord(at address: UInt32) throws -> UInt16 {
         UInt16(try readByte(at: address)) << 8 | UInt16(try readByte(at: address &+ 1))
     }
-    mutating func readLong(at address: UInt32) throws -> UInt32 {
+    mutating func longRead(at address: UInt32) throws -> UInt32 {
         UInt32(try readWord(at: address)) << 16 | UInt32(try readWord(at: address &+ 2))
     }
     mutating func writeByte(_ value: UInt8, at address: UInt32) throws {

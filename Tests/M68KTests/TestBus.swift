@@ -41,7 +41,7 @@ struct TestBus: M68KBus {
         UInt16(try readByte(at: address)) << 8 | UInt16(try readByte(at: address &+ 1))
     }
 
-    mutating func readLong(at address: UInt32) throws -> UInt32 {
+    mutating func longRead(at address: UInt32) throws -> UInt32 {
         UInt32(try readWord(at: address)) << 16 | UInt32(try readWord(at: address &+ 2))
     }
 

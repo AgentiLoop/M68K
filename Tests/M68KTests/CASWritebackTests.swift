@@ -15,7 +15,7 @@ private struct CASBus: M68KBus {
 
     mutating func readByte(at address: UInt32) throws -> UInt8 { try memory.readByte(at: address) }
     mutating func readWord(at address: UInt32) throws -> UInt16 { try memory.readWord(at: address) }
-    mutating func readLong(at address: UInt32) throws -> UInt32 { try memory.readLong(at: address) }
+    mutating func longRead(at address: UInt32) throws -> UInt32 { try memory.longRead(at: address) }
     mutating func writeByte(_ value: UInt8, at address: UInt32) throws {
         writes.append(CASWrite(address: address, value: UInt32(value), size: 1))
         if failingAddress == address { throw Fault.write }

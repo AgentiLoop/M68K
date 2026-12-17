@@ -1011,7 +1011,7 @@ public struct MC68040: Equatable, Sendable {
 
     /// Split non-long-aligned operands into aligned bus accesses (MC68040UM 7.3).
     @inlinable @inline(__always) static func readOperandLong<Bus: M68KBus>(at address: UInt32, memory: inout Bus) throws -> UInt32 {
-        if address & 3 == 0 { return try memory.readLong(at: address) }
+        if address & 3 == 0 { return try memory.longRead(at: address) }
         if address & 1 == 0 {
             let high = try memory.readWord(at: address)
             return UInt32(high) << 16 | UInt32(try memory.readWord(at: address &+ 2))
@@ -1041,8 +1041,8 @@ public struct MC68040: Equatable, Sendable {
     /// A bus error is a host diagnostic and leaves this value unchanged; the machine
     /// remains responsible for resetting its own devices.
     @inlinable public mutating func reset<Bus: M68KBus>(memory: inout Bus) throws {
-        let stackPointer = try memory.readLong(at: 0)
-        let entry = try memory.readLong(at: 4)
+        let stackPointer = try memory.longRead(at: 0)
+        let entry = try memory.longRead(at: 4)
         status = (status & 0x001F) | 0x2700
         vectorBaseRegister = 0
         cacheControl = 0

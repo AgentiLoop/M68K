@@ -25,9 +25,9 @@ import Testing
                     #expect(cpu.interruptStackPointer == (traced ? 0x7FF4 : 0x8000))
                     if traced {
                         #expect(try bus.readWord(at: 0x7FF4) == sr)
-                        #expect(try bus.readLong(at: 0x7FF6) == fallThrough)
+                        #expect(try bus.longRead(at: 0x7FF6) == fallThrough)
                         #expect(try bus.readWord(at: 0x7FFA) == 0x2024)
-                        #expect(try bus.readLong(at: 0x7FFC) == 0x1000)
+                        #expect(try bus.longRead(at: 0x7FFC) == 0x1000)
                         #expect(cpu.statusRegister & 0xC000 == 0)
                     }
                 }
@@ -57,9 +57,9 @@ import Testing
                     #expect(cpu[data: 0] == 0xCAFE0000 | (equal ? count : (count &- 1) & 0xFFFF))
                     #expect(cpu.interruptStackPointer == (traced ? 0x7FF4 : 0x8000))
                     if traced {
-                        #expect(try bus.readLong(at: 0x7FF6) == 0x1004)
+                        #expect(try bus.longRead(at: 0x7FF6) == 0x1004)
                         #expect(try bus.readWord(at: 0x7FFA) == 0x2024)
-                        #expect(try bus.readLong(at: 0x7FFC) == 0x1000)
+                        #expect(try bus.longRead(at: 0x7FFC) == 0x1000)
                     }
                 }
             }

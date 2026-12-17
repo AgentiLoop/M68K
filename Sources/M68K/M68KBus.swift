@@ -10,7 +10,7 @@
 public protocol M68KBus {
     mutating func readByte(at address: UInt32) throws -> UInt8
     mutating func readWord(at address: UInt32) throws -> UInt16
-    mutating func readLong(at address: UInt32) throws -> UInt32
+    mutating func longRead(at address: UInt32) throws -> UInt32
     mutating func writeByte(_ value: UInt8, at address: UInt32) throws
     mutating func writeWord(_ value: UInt16, at address: UInt32) throws
     mutating func writeLong(_ value: UInt32, at address: UInt32) throws
@@ -75,7 +75,7 @@ extension M68KBus {
 
     @inlinable @inline(__always) mutating func readAlignedLong(at address: UInt32) throws -> UInt32 {
         guard address & 1 == 0 else { throw CPUError.addressError(address: address, isWrite: false) }
-        return try readLong(at: address)
+        return try longRead(at: address)
     }
 
     @inlinable @inline(__always) mutating func writeAlignedWord(_ value: UInt16, at address: UInt32) throws {

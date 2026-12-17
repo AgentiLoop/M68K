@@ -22,9 +22,9 @@ import Testing
             #expect(cpu[address: 0] == cpu[address: 2])
             #expect(cpu.statusRegister == 0x2014)
             for i in UInt32(0)..<groups {
-                #expect(try bus.readLong(at: 0x2000 + i * 12) == 0xDB6D_B6DB)
-                #expect(try bus.readLong(at: 0x2004 + i * 12) == 0xB6DB_6DB6)
-                #expect(try bus.readLong(at: 0x2008 + i * 12) == 0x6DB6_DB6C)
+                #expect(try bus.longRead(at: 0x2000 + i * 12) == 0xDB6D_B6DB)
+                #expect(try bus.longRead(at: 0x2004 + i * 12) == 0xB6DB_6DB6)
+                #expect(try bus.longRead(at: 0x2008 + i * 12) == 0x6DB6_DB6C)
             }
         }
     }

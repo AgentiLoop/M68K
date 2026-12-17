@@ -77,7 +77,7 @@ private struct Reset040Bus: M68KBus {
     var reads: [UInt32] = []
     var deviceResets = 0
 
-    mutating func readLong(at address: UInt32) throws -> UInt32 {
+    mutating func longRead(at address: UInt32) throws -> UInt32 {
         reads.append(address)
         if address == faultAt { throw Fault.access }
         switch address {

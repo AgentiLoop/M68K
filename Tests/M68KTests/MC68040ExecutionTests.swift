@@ -476,7 +476,7 @@ private struct Execution040Bus: M68KBus {
     }
     mutating func readByte(at address: UInt32) throws -> UInt8 { UInt8(try read(address, size: 1)) }
     mutating func readWord(at address: UInt32) throws -> UInt16 { UInt16(try read(address, size: 2)) }
-    mutating func readLong(at address: UInt32) throws -> UInt32 { try read(address, size: 4) }
+    mutating func longRead(at address: UInt32) throws -> UInt32 { try read(address, size: 4) }
     mutating func writeByte(_ value: UInt8, at address: UInt32) throws { try write(UInt32(value), at: address, size: 1) }
     mutating func writeWord(_ value: UInt16, at address: UInt32) throws { try write(UInt32(value), at: address, size: 2) }
     mutating func writeLong(_ value: UInt32, at address: UInt32) throws { try write(value, at: address, size: 4) }

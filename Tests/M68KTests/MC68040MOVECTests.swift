@@ -407,7 +407,7 @@ private struct MOVEC040Bus: M68KBus {
         guard let value = words[address] else { throw Fault.access }
         return value
     }
-    mutating func readLong(at address: UInt32) throws -> UInt32 {
+    mutating func longRead(at address: UInt32) throws -> UInt32 {
         try record(address)
         guard let high = words[address], let low = words[address &+ 2] else { throw Fault.access }
         return UInt32(high) << 16 | UInt32(low)

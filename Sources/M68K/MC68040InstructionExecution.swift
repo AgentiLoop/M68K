@@ -280,10 +280,10 @@
                 throw CPUError.unsupportedInstruction(opcode: opcode, address: cpu.programCounter)
             }
             let sourceLine = source & ~15, destinationLine = destination & ~15
-            let first = try memory.readLong(at: sourceLine)
-            let second = try memory.readLong(at: sourceLine &+ 4)
-            let third = try memory.readLong(at: sourceLine &+ 8)
-            let fourth = try memory.readLong(at: sourceLine &+ 12)
+            let first = try memory.longRead(at: sourceLine)
+            let second = try memory.longRead(at: sourceLine &+ 4)
+            let third = try memory.longRead(at: sourceLine &+ 8)
+            let fourth = try memory.longRead(at: sourceLine &+ 12)
             try memory.writeLong(first, at: destinationLine)
             try memory.writeLong(second, at: destinationLine &+ 4)
             try memory.writeLong(third, at: destinationLine &+ 8)

@@ -38,7 +38,7 @@ func mc68040MovesAlternateSpaceBypassesProtection(functionCode: UInt32) throws {
     try cpu.step(memory: &bus)
     #expect(cpu.programCounter == 0x104)
     #expect(cpu.statusRegister == 0x201F)
-    #expect(try bus.readLong(at: 0x1000) == 0xCAFE_BABE)
+    #expect(try bus.longRead(at: 0x1000) == 0xCAFE_BABE)
 }
 
 @Test func mc68040MovesRestoresTranslationAfterThrownBusError() throws {
@@ -52,7 +52,7 @@ func mc68040MovesAlternateSpaceBypassesProtection(functionCode: UInt32) throws {
         #expect(throws: TestBus.Fault.unmapped(0x300000)) {
             try cpu.moveSpace(0x0E90, instructionAddress: 0x100, memory: &translated)
         }
-        let restored = try translated.readLong(at: 0x1000)
+        let restored = try translated.longRead(at: 0x1000)
         #expect(restored == 0x5678_9ABC)
     }
 }
@@ -66,7 +66,7 @@ func mc68040MovesFunctionCodeMapping(functionCode: UInt32, running: Bool) throws
             let target: UInt32 = alternate ? 0x1000 : functionCode & 4 == 0 ? 0xA000 : 0x9000
             let mask: UInt32 = size == 1 ? 0xFF : size == 2 ? 0xFFFF : .max
             let shift = UInt32((4 - size) * 8)
-            let initial = try bus.readLong(at: target)
+            let initial = try bus.longRead(at: target)
             let expected = initial >> shift
             let sizeField: UInt16 = size == 1 ? 0 : size == 2 ? 0x40 : 0x80
             // Warm the supervisor ATC, execute MOVES, then prove code and data translation resume.
@@ -90,15 +90,15 @@ func mc68040MovesFunctionCodeMapping(functionCode: UInt32, running: Bool) throws
             for address: UInt32 in [0x1000, 0x9000, 0xA000] {
                 let original: UInt32 = address == 0x1000 ? 0x1234_5678 : address == 0x9000 ? 0x5678_9ABC : 0x9ABC_DEF0
                 let changed = (original & ~(mask << shift)) | ((0xCAFE_BABE & mask) << shift)
-                let actual = try bus.readLong(at: address)
+                let actual = try bus.longRead(at: address)
                 #expect(actual == (store && address == target ? changed : original))
             }
-            #expect(cpu[data: 2] == (try bus.readLong(at: 0x9000)))
+            #expect(cpu[data: 2] == (try bus.longRead(at: 0x9000)))
             if alternate {
                 // No user table walk or descriptor history update on an alternate access.
-                #expect(try bus.readLong(at: 0x12000) == 0x12202)
-                #expect(try bus.readLong(at: 0x12404) == 0xA001)
-                #expect(try bus.readLong(at: 0x10404) == 0x9009)
+                #expect(try bus.longRead(at: 0x12000) == 0x12202)
+                #expect(try bus.longRead(at: 0x12404) == 0xA001)
+                #expect(try bus.longRead(at: 0x10404) == 0x9009)
             }
         }
     }

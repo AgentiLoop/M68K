@@ -14,7 +14,7 @@ private struct RAM: M68KBus {
         return UInt16(try readByte(at: address)) << 8 | UInt16(try readByte(at: address &+ 1))
     }
 
-    mutating func readLong(at address: UInt32) throws -> UInt32 {
+    mutating func longRead(at address: UInt32) throws -> UInt32 {
         UInt32(try readWord(at: address)) << 16 | UInt32(try readWord(at: address &+ 2))
     }
 
@@ -75,7 +75,7 @@ private func start(_ program: [UInt16]) throws -> (MC68000, RAM) {
     #expect(cpu.isStopped)
     #expect(cpu[data: 0] == 56)
     #expect(cpu[data: 1] == 0)
-    #expect(try memory.readLong(at: 0x1000) == 55)
+    #expect(try memory.longRead(at: 0x1000) == 55)
     #expect(cpu.supervisorStackPointer == 0x8000)
     #expect(cpu.statusRegister == 0x2000)
 
@@ -109,10 +109,10 @@ private func start(_ program: [UInt16]) throws -> (MC68000, RAM) {
     #expect(cpu.programCounter == 0x600)
     #expect(cpu.supervisorStackPointer == 0x8000 - 14)
     #expect(try memory.readWord(at: 0x7FF2) == 0x3015)      // read, supervisor data; upper bits from the opcode
-    #expect(try memory.readLong(at: 0x7FF4) == 0x1001)      // access address
+    #expect(try memory.longRead(at: 0x7FF4) == 0x1001)      // access address
     #expect(try memory.readWord(at: 0x7FF8) == 0x3010)      // instruction register
     #expect(try memory.readWord(at: 0x7FFA) == 0x2700)      // SR
-    #expect(try memory.readLong(at: 0x7FFC) == 0x402)       // PC
+    #expect(try memory.longRead(at: 0x7FFC) == 0x402)       // PC
     #expect(memory.oddAccesses == 0)
 }
 
@@ -123,11 +123,11 @@ private func start(_ program: [UInt16]) throws -> (MC68000, RAM) {
     try memory.writeWord(0x4E41, at: 0x700) // trap #1
     try cpu.step(memory: &memory)
     #expect(cpu.programCounter == 0x700)
-    #expect(try memory.readLong(at: 0x7FFC) == 0x400) // the opcode's own address
+    #expect(try memory.longRead(at: 0x7FFC) == 0x400) // the opcode's own address
     #expect(try memory.readWord(at: 0x7FFA) == 0x2700)
     try cpu.step(memory: &memory)
     #expect(cpu.programCounter == 0x800)
-    #expect(try memory.readLong(at: 0x7FF6) == 0x702) // the instruction after the trap
+    #expect(try memory.longRead(at: 0x7FF6) == 0x702) // the instruction after the trap
     #expect(cpu.supervisorStackPointer == 0x8000 - 12)
 
     // An unassigned opcode takes the same vector, or stops for decoder diagnostics.
@@ -137,7 +137,7 @@ private func start(_ program: [UInt16]) throws -> (MC68000, RAM) {
     cpu.stopsOnIllegalInstruction = false
     try cpu.step(memory: &memory)
     #expect(cpu.programCounter == 0x700)
-    #expect(try memory.readLong(at: 0x7FF0) == 0x800)
+    #expect(try memory.longRead(at: 0x7FF0) == 0x800)
 }
 
 /// RAM whose `$400`–`$FFF` is hidden behind ILLEGAL opcodes after a reset, the way a boot
@@ -155,7 +155,7 @@ private struct OverlayBus: M68KBus {
     mutating func readWord(at address: UInt32) throws -> UInt16 {
         UInt16(try readByte(at: address)) << 8 | UInt16(try readByte(at: address &+ 1))
     }
-    mutating func readLong(at address: UInt32) throws -> UInt32 {
+    mutating func longRead(at address: UInt32) throws -> UInt32 {
         UInt32(try readWord(at: address)) << 16 | UInt32(try readWord(at: address &+ 2))
     }
     mutating func writeByte(_ value: UInt8, at address: UInt32) throws { try ram.writeByte(value, at: address) }
@@ -199,7 +199,7 @@ private struct OverlayBus: M68KBus {
     try cpu.step(memory: &memory)
     #expect(memory.resets == 0)
     #expect(cpu.programCounter == 0x3000)
-    #expect(try memory.readLong(at: 0x8000 - 4) == 0x400)
+    #expect(try memory.longRead(at: 0x8000 - 4) == 0x400)
 
     cpu = MC68000()
     try cpu.reset(memory: &memory)
@@ -229,13 +229,13 @@ private struct OverlayBus: M68KBus {
     #expect(cpu.programCounter == 0x600)
     #expect(cpu.statusRegister == 0x2700)                 // T cleared in the handler
     #expect(try memory.readWord(at: 0x7FFA) == 0xA700)  // stacked SR still has T
-    #expect(try memory.readLong(at: 0x7FFC) == 0x406)   // the next instruction
+    #expect(try memory.longRead(at: 0x7FFC) == 0x406)   // the next instruction
     #expect(clocks == 4 + 34)
     try cpu.step(memory: &memory)                         // rte, back with T set
     #expect(cpu.programCounter == 0x406 && cpu.statusRegister == 0xA700)
     try cpu.step(memory: &memory)
     #expect(cpu.programCounter == 0x700)
-    #expect(try memory.readLong(at: 0x7FFC) == 0x406)   // the illegal opcode's own address
+    #expect(try memory.longRead(at: 0x7FFC) == 0x406)   // the illegal opcode's own address
 
     cpu = MC68000()
     try cpu.reset(memory: &memory)
@@ -253,8 +253,8 @@ private struct OverlayBus: M68KBus {
     cpu.statusRegister = 0xA700
     try cpu.step(memory: &memory)
     #expect(cpu.programCounter == 0x600)                 // trace after the trap…
-    #expect(try memory.readLong(at: 0x7FF6) == 0x800)   // …stacking the trap handler's address
-    #expect(try memory.readLong(at: 0x7FFC) == 0x402)   // the trap's own frame
+    #expect(try memory.longRead(at: 0x7FF6) == 0x800)   // …stacking the trap handler's address
+    #expect(try memory.longRead(at: 0x7FFC) == 0x402)   // the trap's own frame
 
     cpu = MC68000()
     try cpu.reset(memory: &memory)
@@ -263,7 +263,7 @@ private struct OverlayBus: M68KBus {
     try cpu.step(memory: &memory)
     #expect(!cpu.isStopped)
     #expect(cpu.programCounter == 0x600)
-    #expect(try memory.readLong(at: 0x7FFC) == 0x406)
+    #expect(try memory.longRead(at: 0x7FFC) == 0x406)
 }
 
 @Test func resetOnABusWithoutDevicesOnlyMovesOn() throws {

@@ -38,9 +38,9 @@ import Testing
             }
             if cpu.programCounter == 0x1002 {
                 try cpu.step(memory: &bus)
-                #expect(try bus.readLong(at: 0x4000) == 0)
+                #expect(try bus.longRead(at: 0x4000) == 0)
             }
-            #expect(try bus.readLong(at: 0x3004) == 0xDEAD_BEEF)
+            #expect(try bus.longRead(at: 0x3004) == 0xDEAD_BEEF)
         }
     }
 }
@@ -64,7 +64,7 @@ import Testing
     #expect(cpu.userStackPointer == 0x7000)
     #expect(cpu.floatingPointControl == 0x1234)
     #expect(!cpu.floatingPointNull)
-    #expect(try bus.readLong(at: cpu.interruptStackPointer + 2) == 0x1000)
+    #expect(try bus.longRead(at: cpu.interruptStackPointer + 2) == 0x1000)
 }
 
 @Test func mc68040RestoreRejectsUnknownNonzeroVersion() throws {
@@ -84,6 +84,6 @@ import Testing
         #expect(cpu[address: 0] == 0x3000)
         #expect(cpu.floatingPointControl == 0x1234)
         #expect(!cpu.floatingPointNull)
-        #expect(try bus.readLong(at: cpu.interruptStackPointer + 2) == 0x1000)
+        #expect(try bus.longRead(at: cpu.interruptStackPointer + 2) == 0x1000)
     }
 }

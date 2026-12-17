@@ -63,14 +63,14 @@ private func synchronizationSetup(_ words: [UInt16]) throws -> (MC68040, TestBus
                 }
                 #expect(cpu.sourceFunctionCode == reference.sourceFunctionCode)
                 #expect(cpu.mmuStatusRegister == reference.mmuStatusRegister)
-                #expect(try bus.readLong(at: 0x3000) == referenceBus.readLong(at: 0x3000))
-                #expect(try bus.readLong(at: 0x4000) == referenceBus.readLong(at: 0x4000))
+                #expect(try bus.longRead(at: 0x3000) == referenceBus.longRead(at: 0x3000))
+                #expect(try bus.longRead(at: 0x4000) == referenceBus.longRead(at: 0x4000))
                 if traced {
                     let savedStatus = reference.statusRegister | (words[0] == 0x4E72 ? 0 : trace)
                     #expect(try bus.readWord(at: 0x7FF4) == savedStatus)
-                    #expect(try bus.readLong(at: 0x7FF6) == reference.programCounter)
+                    #expect(try bus.longRead(at: 0x7FF6) == reference.programCounter)
                     #expect(try bus.readWord(at: 0x7FFA) == 0x2024)
-                    #expect(try bus.readLong(at: 0x7FFC) == 0x1000)
+                    #expect(try bus.longRead(at: 0x7FFC) == 0x1000)
                 }
             }
         }
@@ -85,7 +85,7 @@ private func synchronizationSetup(_ words: [UInt16]) throws -> (MC68040, TestBus
             try cpu.step(memory: &bus)
             #expect(cpu.programCounter == 0x2200)
             #expect(cpu.interruptStackPointer == 0x7FF8)
-            #expect(try bus.readLong(at: 0x7FFA) == 0x1000)
+            #expect(try bus.longRead(at: 0x7FFA) == 0x1000)
             #expect(try bus.readWord(at: 0x7FFE) == 0x0020)
             #expect(!cpu.stopped)
         }

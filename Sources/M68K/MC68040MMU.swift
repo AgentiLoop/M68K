@@ -205,29 +205,29 @@ public struct MC68040TranslatingBus<Base: M68KBus>: M68KBus {
     }
 
     @inlinable mutating func descriptor(at address: UInt32, setting bits: UInt32) throws -> UInt32 {
-        let value = try base.pointee.readLong(at: address)
+        let value = try base.pointee.longRead(at: address)
         if value & bits != bits { try base.pointee.writeLong(value | bits, at: address) }
         return value | bits
     }
 
     @inlinable mutating func walk(_ address: UInt32, write: Bool) throws -> MC68040TranslationCache.Entry {
         var writeProtected = false
-        let root = try base.pointee.readLong(at: rootPointer &+ (address >> 25) * 4)
+        let root = try base.pointee.longRead(at: rootPointer &+ (address >> 25) * 4)
         guard root & 2 != 0 else { throw fault(address, write) }
         let rootDescriptor = try descriptor(at: rootPointer &+ (address >> 25) * 4, setting: 8)
         writeProtected = writeProtected || rootDescriptor & 4 != 0
         let pointerTable = rootDescriptor & 0xFFFF_FE00
         let pointerAddress = pointerTable &+ ((address >> 18) & 0x7F) * 4
-        let pointer = try base.pointee.readLong(at: pointerAddress)
+        let pointer = try base.pointee.longRead(at: pointerAddress)
         guard pointer & 2 != 0 else { throw fault(address, write) }
         let pointerDescriptor = try descriptor(at: pointerAddress, setting: 8)
         writeProtected = writeProtected || pointerDescriptor & 4 != 0
         let pageTable = pointerDescriptor & (largePages ? 0xFFFF_FF80 : 0xFFFF_FF00)
         var pageAddress = pageTable &+ (largePages ? (address >> 13) & 0x1F : (address >> 12) & 0x3F) * 4
-        var page = try base.pointee.readLong(at: pageAddress)
+        var page = try base.pointee.longRead(at: pageAddress)
         if page & 3 == 2 { // indirect descriptor
             pageAddress = page & 0xFFFF_FFFC
-            page = try base.pointee.readLong(at: pageAddress)
+            page = try base.pointee.longRead(at: pageAddress)
             guard page & 3 == 1 || page & 3 == 3 else { throw fault(address, write) }
         }
         guard page & 3 != 0 else { throw fault(address, write) }
@@ -245,8 +245,8 @@ public struct MC68040TranslatingBus<Base: M68KBus>: M68KBus {
     @inlinable @inline(__always) public mutating func readWord(at address: UInt32) throws -> UInt16 {
         try base.pointee.readWord(at: translate(address, write: false))
     }
-    @inlinable @inline(__always) public mutating func readLong(at address: UInt32) throws -> UInt32 {
-        try base.pointee.readLong(at: translate(address, write: false))
+    @inlinable @inline(__always) public mutating func longRead(at address: UInt32) throws -> UInt32 {
+        try base.pointee.longRead(at: translate(address, write: false))
     }
     @inlinable @inline(__always) public mutating func writeByte(_ value: UInt8, at address: UInt32) throws {
         guard let physical = try translateWrite(address, value: UInt32(value), size: 1) else { return }

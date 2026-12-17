@@ -224,8 +224,8 @@ private func reference(_ operation: Int, _ argument: MC68040.FPRegister) -> MC68
     try bus.writeLong(0x2000, at: 7 * 4)
     try cpu.step(memory: &bus)
     #expect(cpu.programCounter == 0x2000 && cpu[address: 7] == 0x3FF4)
-    #expect(try bus.readWord(at: 0x3FF4) == 0x2700 && bus.readLong(at: 0x3FF6) == 0x1006)
-    #expect(try bus.readWord(at: 0x3FFA) == 0x201C && bus.readLong(at: 0x3FFC) == 0x1000)
+    #expect(try bus.readWord(at: 0x3FF4) == 0x2700 && bus.longRead(at: 0x3FF6) == 0x1006)
+    #expect(try bus.readWord(at: 0x3FFA) == 0x201C && bus.longRead(at: 0x3FFC) == 0x1000)
     // FTRAPF.L and FTRAPEQ without an operand do not trap on "greater than".
     (cpu, bus) = try elementaryCPU([0xF27B, 0x0000, 0x1234, 0x5678, 0xF27C, 0x0001])
     try cpu.step(memory: &bus)
@@ -237,7 +237,7 @@ private func reference(_ operation: Int, _ argument: MC68040.FPRegister) -> MC68
     try bus.writeLong(0x2000, at: 7 * 4)
     cpu.floatingPointStatus = 0x0400_0000
     try cpu.step(memory: &bus)
-    #expect(try cpu.programCounter == 0x2000 && bus.readLong(at: 0x3FF6) == 0x1004)
+    #expect(try cpu.programCounter == 0x2000 && bus.longRead(at: 0x3FF6) == 0x1004)
 }
 
 @Test func mc68040FPUPackedDecimal() throws {
@@ -281,9 +281,9 @@ private func reference(_ operation: Int, _ argument: MC68040.FPRegister) -> MC68
     try cpu.step(memory: &bus)
     #expect(cpu.floatingPointRegisters[0] == .integer(25))
     try cpu.step(memory: &bus)
-    #expect(try bus.readLong(at: 0x2010) == 0x0001_0002 && bus.readLong(at: 0x2014) == 0x5000_0000 && bus.readLong(at: 0x2018) == 0)
+    #expect(try bus.longRead(at: 0x2010) == 0x0001_0002 && bus.longRead(at: 0x2014) == 0x5000_0000 && bus.longRead(at: 0x2018) == 0)
     try cpu.step(memory: &bus)
-    #expect(try bus.readLong(at: 0x2020) == 0x0001_0002 && bus.readLong(at: 0x2024) == 0x5000_0000)
+    #expect(try bus.longRead(at: 0x2020) == 0x0001_0002 && bus.longRead(at: 0x2024) == 0x5000_0000)
     #expect(cpu.programCounter == 0x1010 && cpu.floatingPointStatus == 0)
     // An inexact decimal sets INEX1; adding it at single precision also sets INEX2.
     (cpu, bus) = try elementaryCPU([0xF210, 0x4C00, 0xF210, 0x4C22])
@@ -298,5 +298,5 @@ private func reference(_ operation: Int, _ argument: MC68040.FPRegister) -> MC68
     (cpu, bus) = try elementaryCPU([0xF211, 0x6C14])
     cpu[address: 1] = 0x2010; cpu.floatingPointRegisters[0] = .integer(2)
     try cpu.step(memory: &bus)
-    #expect(try bus.readLong(at: 0x2010) == 0x0000_0002 && cpu.floatingPointStatus == 0x2080)
+    #expect(try bus.longRead(at: 0x2010) == 0x0000_0002 && cpu.floatingPointStatus == 0x2080)
 }

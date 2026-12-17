@@ -83,7 +83,7 @@ private func moveMemory(_ words: [UInt16]) throws -> TestBus {
             switch size {
             case 1: #expect(try memory.readByte(at: target) == 0x80)
             case 2: #expect(try memory.readWord(at: target) == 0x8001)
-            default: #expect(try memory.readLong(at: target) == 0x8001_2345)
+            default: #expect(try memory.longRead(at: target) == 0x8001_2345)
             }
             #expect(cpu.statusRegister == 0x2718)
             #expect(cpu.programCounter == 0x102 + UInt32((immediate.count + extensions.count) * 2))
@@ -187,7 +187,7 @@ private func moveMemory(_ words: [UInt16]) throws -> TestBus {
     cpu[address: 0] = 0x300
     try cpu.step(memory: &memory)
     #expect(cpu[address: 0] == 0x308)
-    #expect(try memory.readLong(at: 0x304) == 0x1234_5678)
+    #expect(try memory.longRead(at: 0x304) == 0x1234_5678)
     try cpu.step(memory: &memory)
     #expect(cpu[address: 0] == 0xABCD_EF00)
 }

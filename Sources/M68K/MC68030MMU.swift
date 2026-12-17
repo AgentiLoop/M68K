@@ -48,9 +48,9 @@ extension MC68040TranslatingBus {
     /// first again, so that the address field is in the second either way); nil on a bus error.
     @inlinable mutating func readDescriptor(at location: UInt32, long: Bool) -> (UInt32, UInt32)? {
         do {
-            let first = try base.pointee.readLong(at: location)
+            let first = try base.pointee.longRead(at: location)
             guard long else { return (first, first) }
-            return (first, try base.pointee.readLong(at: location &+ 4))
+            return (first, try base.pointee.longRead(at: location &+ 4))
         } catch {
             return nil
         }

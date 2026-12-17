@@ -34,7 +34,7 @@ struct RAM: M68KBus {
     var bytes = [UInt8](repeating: 0, count: 0x10000)
     func readByte(at address: UInt32) throws -> UInt8 { bytes[Int(address & 0xFFFF)] }
     mutating func writeByte(_ value: UInt8, at address: UInt32) throws { bytes[Int(address & 0xFFFF)] = value }
-    // readWord/readLong/writeWord/writeLong likewise (big-endian)
+    // readWord/longRead/writeWord/writeLong likewise (big-endian)
 }
 
 var bus = RAM()

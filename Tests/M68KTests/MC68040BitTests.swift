@@ -82,7 +82,7 @@ private struct Bit040Bus: M68KBus {
         return word
     }
     mutating func readByte(at address: UInt32) throws -> UInt8 { throw Fault.access }
-    mutating func readLong(at address: UInt32) throws -> UInt32 { throw Fault.access }
+    mutating func longRead(at address: UInt32) throws -> UInt32 { throw Fault.access }
     mutating func writeByte(_ value: UInt8, at address: UInt32) throws { throw Fault.access }
     mutating func writeWord(_ value: UInt16, at address: UInt32) throws { throw Fault.access }
     mutating func writeLong(_ value: UInt32, at address: UInt32) throws { throw Fault.access }

@@ -15,7 +15,7 @@ private func fpuMachine(_ words: [UInt16]) throws -> (MC68040, TestBus) {
     cpu.statusRegister = 0x2715
     try cpu.step(memory: &bus)
     #expect(cpu[address: 7] == 0x3FFC && cpu.programCounter == 0x1002)
-    #expect(try bus.readLong(at: 0x3FFC) == 0)
+    #expect(try bus.longRead(at: 0x3FFC) == 0)
     cpu.floatingPointControl = 0x1230
     cpu.floatingPointStatus = 0x0100_0000
     cpu.floatingPointInstructionAddress = 0xABCDEF
@@ -35,7 +35,7 @@ private func fpuMachine(_ words: [UInt16]) throws -> (MC68040, TestBus) {
     try cpu.step(memory: &bus)
     #expect(!cpu.floatingPointNull && cpu.floatingPointControl == 0x30)
     try cpu.step(memory: &bus)
-    #expect(try bus.readLong(at: 0x3FFC) == 0x4100_0000)
+    #expect(try bus.longRead(at: 0x3FFC) == 0x4100_0000)
     for opcode: UInt16 in [0xF327, 0xF35F] {
         (cpu, bus) = try fpuMachine([opcode])
         cpu.statusRegister = 0
@@ -44,7 +44,7 @@ private func fpuMachine(_ words: [UInt16]) throws -> (MC68040, TestBus) {
         try cpu.step(memory: &bus)
         #expect(cpu.programCounter == 0x5000 && cpu.userStackPointer == 0x3000)
         #expect(cpu.interruptStackPointer == 0x3FF8)
-        #expect(try bus.readLong(at: 0x3FFA) == 0x1000)
+        #expect(try bus.longRead(at: 0x3FFA) == 0x1000)
     }
 }
 
@@ -56,9 +56,9 @@ private func fpuMachine(_ words: [UInt16]) throws -> (MC68040, TestBus) {
     cpu.floatingPointInstructionAddress = 0x12345678
     try cpu.step(memory: &bus)
     #expect(cpu[address: 7] == 0x3FF4 && !cpu.floatingPointNull)
-    #expect(try bus.readLong(at: 0x3FF4) == 0x30)
-    #expect(try bus.readLong(at: 0x3FF8) == 0x0180_0010)
-    #expect(try bus.readLong(at: 0x3FFC) == 0x12345678)
+    #expect(try bus.longRead(at: 0x3FF4) == 0x30)
+    #expect(try bus.longRead(at: 0x3FF8) == 0x0180_0010)
+    #expect(try bus.longRead(at: 0x3FFC) == 0x12345678)
     cpu.floatingPointControl = 0; cpu.floatingPointStatus = 0; cpu.floatingPointInstructionAddress = 0
     try cpu.step(memory: &bus)
     #expect(cpu[address: 7] == 0x4000 && cpu.floatingPointControl == 0x30)
@@ -77,9 +77,9 @@ private func fpuMachine(_ words: [UInt16]) throws -> (MC68040, TestBus) {
     cpu.floatingPointStatus = 0x0100_0010
     try cpu.step(memory: &bus)
     #expect(cpu[address: 7] == 0x3FDC)
-    #expect(try bus.readLong(at: 0x3FDC) == 0x4000_0000)
-    #expect(try bus.readLong(at: 0x3FE8) == 0x4003_0000)
-    #expect(try bus.readLong(at: 0x3FF4) == 0x4007_0000)
+    #expect(try bus.longRead(at: 0x3FDC) == 0x4000_0000)
+    #expect(try bus.longRead(at: 0x3FE8) == 0x4003_0000)
+    #expect(try bus.longRead(at: 0x3FF4) == 0x4007_0000)
     cpu.floatingPointRegisters = [MC68040.FPRegister](repeating: .init(), count: 8)
     try cpu.step(memory: &bus)
     for index in [0, 3, 7] { #expect(cpu.floatingPointRegisters[index] == initial[index]) }
@@ -97,5 +97,5 @@ private func fpuMachine(_ words: [UInt16]) throws -> (MC68040, TestBus) {
     try cpu.step(memory: &bus)
     #expect(cpu.programCounter == 0x5000 && cpu[address: 7] == 0x3FF8)
     #expect(try bus.readWord(at: 0x3FFE) == 14 * 4)
-    #expect(try bus.readLong(at: 0x3FFA) == 0x1000)
+    #expect(try bus.longRead(at: 0x3FFA) == 0x1000)
 }

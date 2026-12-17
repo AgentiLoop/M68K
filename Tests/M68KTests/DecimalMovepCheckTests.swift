@@ -81,7 +81,7 @@ private func run(_ words: [UInt16], steps: Int = 1, setup: (inout MC68000, inout
     }
     #expect(cpu.programCounter == 0x2000)
     var m = memory
-    #expect(try m.readLong(at: 0x7FFC) == 0x108) // return to the next instruction
+    #expect(try m.longRead(at: 0x7FFC) == 0x108) // return to the next instruction
     #expect(try m.readWord(at: 0x7FFA) & 0x08 != 0) // stacked N
 }
 
@@ -95,7 +95,7 @@ private func run(_ words: [UInt16], steps: Int = 1, setup: (inout MC68000, inout
     #expect(cpu.programCounter == 0x3000)
     #expect(cpu.statusRegister & 0x2000 != 0)
     var m = memory
-    #expect(try m.readLong(at: 0x7FFC) == 0x100) // stacked PC is the illegal opcode itself
+    #expect(try m.longRead(at: 0x7FFC) == 0x100) // stacked PC is the illegal opcode itself
     #expect(try m.readWord(at: 0x7FFA) == 0x0000)
 }
 
@@ -110,10 +110,10 @@ private func run(_ words: [UInt16], steps: Int = 1, setup: (inout MC68000, inout
     #expect(cpu.supervisorStackPointer == 0x8000 - 14)
     var m = memory
     #expect(try m.readWord(at: 0x7FF2) == 0x3081)   // write, user data space; upper bits from the opcode
-    #expect(try m.readLong(at: 0x7FF4) == 0x301)    // access address
+    #expect(try m.longRead(at: 0x7FF4) == 0x301)    // access address
     #expect(try m.readWord(at: 0x7FF8) == 0x3080)   // instruction register
     #expect(try m.readWord(at: 0x7FFA) == 0x0000)   // SR
-    #expect(try m.readLong(at: 0x7FFC) == 0x102)    // PC
+    #expect(try m.longRead(at: 0x7FFC) == 0x102)    // PC
 }
 
 @Test func oddOpcodeFetchTakesAddressError() throws {
@@ -127,9 +127,9 @@ private func run(_ words: [UInt16], steps: Int = 1, setup: (inout MC68000, inout
     #expect(cpu.supervisorStackPointer == 0x8000 - 14)
     var m = memory
     #expect(try m.readWord(at: 0x7FF2) == 0x60F6)   // read, supervisor program space
-    #expect(try m.readLong(at: 0x7FF4) == 0x101)
+    #expect(try m.longRead(at: 0x7FF4) == 0x101)
     #expect(try m.readWord(at: 0x7FF8) == 0x60FF)   // instruction register
-    #expect(try m.readLong(at: 0x7FFC) == 0x102)
+    #expect(try m.longRead(at: 0x7FFC) == 0x102)
 }
 
 @Test func jsrToAnOddAddressFaultsBeforeItPushes() throws {
@@ -141,7 +141,7 @@ private func run(_ words: [UInt16], steps: Int = 1, setup: (inout MC68000, inout
     #expect(cpu.supervisorStackPointer == 0x8000 - 14)
     var m = memory
     #expect(try m.readWord(at: 0x7FF2) == 0x4EB6)
-    #expect(try m.readLong(at: 0x7FF4) == 0x301)
+    #expect(try m.longRead(at: 0x7FF4) == 0x301)
     #expect(try m.readWord(at: 0x7FF8) == 0x4EB9)
 }
 
@@ -152,7 +152,7 @@ private func run(_ words: [UInt16], steps: Int = 1, setup: (inout MC68000, inout
         try memory.writeLong(0x3000, at: 3 * 4)
     }
     var m = memory
-    #expect(try m.readLong(at: 0x7FF4) == 0x1200_1001)
+    #expect(try m.longRead(at: 0x7FF4) == 0x1200_1001)
 }
 
 @Test func decimalArithmeticOnOperandsThatAreNotBCD() throws {
@@ -229,6 +229,6 @@ private func run(_ words: [UInt16], steps: Int = 1, setup: (inout MC68000, inout
         #expect(cpu[address: 0] == 0x2002)
         var m = memory
         #expect(try m.readWord(at: 0x7FFA) == 0x2710)
-        #expect(try m.readLong(at: 0x7FFC) == 0x102)
+        #expect(try m.longRead(at: 0x7FFC) == 0x102)
     }
 }

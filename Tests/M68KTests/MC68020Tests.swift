@@ -164,7 +164,7 @@ private struct BusErrorBus: M68KBus {
     }
     mutating func readByte(at address: UInt32) throws -> UInt8 { try check(address, write: false); return try inner.readByte(at: address) }
     mutating func readWord(at address: UInt32) throws -> UInt16 { try check(address, write: false); return try inner.readWord(at: address) }
-    mutating func readLong(at address: UInt32) throws -> UInt32 { try check(address, write: false); return try inner.readLong(at: address) }
+    mutating func longRead(at address: UInt32) throws -> UInt32 { try check(address, write: false); return try inner.longRead(at: address) }
     mutating func writeByte(_ value: UInt8, at address: UInt32) throws { try check(address, write: true); try inner.writeByte(value, at: address) }
     mutating func writeWord(_ value: UInt16, at address: UInt32) throws { try check(address, write: true); try inner.writeWord(value, at: address) }
     mutating func writeLong(_ value: UInt32, at address: UInt32) throws { try check(address, write: true); try inner.writeLong(value, at: address) }
