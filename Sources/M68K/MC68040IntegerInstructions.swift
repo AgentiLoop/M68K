@@ -1,3 +1,5 @@
+// Manual: M68000PRM section 4 (integer instructions); MC68040UM section 2 (integer unit).
+
 @usableFromInline enum MC68040IntegerInstructions {
     @inlinable static func execute<Bus: M68KBus>(_ cpu: MC68040, opcode: UInt16, group: UInt8,
                                                 base: UInt32, into next: inout MC68040, memory: inout Bus) throws {

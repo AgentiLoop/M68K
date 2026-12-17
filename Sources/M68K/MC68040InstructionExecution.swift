@@ -1,3 +1,6 @@
+// Manual: M68000PRM sections 4 and 6 (integer and supervisor instructions); MC68040UM section 8
+//   (exception processing).
+
 @usableFromInline enum MC68040InstructionExecution {
     /// `self` is the state before the instruction; `next` starts equal to it and receives the effects.
     @inlinable static func executeInstruction<Bus: M68KBus>(_ cpu: MC68040, into next: inout MC68040, memory: inout Bus,

@@ -1,3 +1,6 @@
+// Manual: M68000PRM section 8 (instruction format summary) and Appendix A (processor instruction
+//   summary).
+
 @usableFromInline enum MC68040Decoding {
     /// The instruction group of an opcode: the index of the first pattern below that matches,
     /// which is the `case` that executes it in `executeInstruction`.

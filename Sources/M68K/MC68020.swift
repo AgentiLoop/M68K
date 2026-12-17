@@ -1,3 +1,6 @@
+// Manual: M68000PRM sections 4 and 5 (MC68020/MC68030 integer and floating-point instructions);
+//   MC68030UM section 9 (MMU); MC68881UM (MC68881/MC68882 floating-point coprocessor).
+
 /// The floating-point coprocessor fitted beside an MC68020 or MC68030. With `.none` the
 /// floating-point instructions take the line F exception (vector 11). The two parts differ
 /// here only in the size of the idle frame FSAVE writes.

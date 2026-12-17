@@ -1,3 +1,5 @@
+// Manual: none: host conversion between CPU clocks, instructions and time.
+
 /// The frequency of the clock a CPU runs from, for converting between CPU clocks,
 /// instructions and time. It holds no machine's behaviour: the machine picks a frequency
 /// (any value, or one of the constants below) and paces its CPU with the conversions.

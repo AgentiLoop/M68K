@@ -1,3 +1,6 @@
+// Manual: MC68040UM section 3 (memory management unit: root pointers, TC, TTRs, table search, ATC,
+//   PTEST and PFLUSH).
+
 #if canImport(Darwin)
 import Darwin
 #else

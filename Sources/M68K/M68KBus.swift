@@ -1,3 +1,6 @@
+// Manual: MC68040UM section 7 (bus operation: byte, word, long and line transfers, bus errors and
+//   RESET); MC68000UM section 5 (signal and bus operation description).
+
 /// Everything a 68000 can address: the machine's RAM, ROM and memory-mapped devices.
 ///
 /// A machine (Amiga, Macintosh, NeXT, …) implements this once for its memory map and passes

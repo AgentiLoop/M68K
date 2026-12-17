@@ -1,3 +1,5 @@
+// Manual: none: host-side replacements for guest routines.
+
 /// Guest code that the machine runs on the host instead: `MC68040.run(memory:instructions:executed:routines:)`
 /// offers each instruction to `routines` before it executes it, and a routine that knows
 /// the code there may do the work of many of its instructions at once.

@@ -1,3 +1,6 @@
+// Manual: MC68000UM section 6 (exception processing) and section 8 (instruction execution times,
+//   tables 8-1 to 8-14); M68000PRM sections 1 and 2 (programming model, addressing modes).
+
 public enum CPUError: Error, Equatable {
     case unsupportedInstruction(opcode: UInt16, address: UInt32)
     /// A word or long access to an odd address (24-bit), thrown instead of taking the

@@ -1,3 +1,6 @@
+// Manual: M68000PRM section 4 (integer instructions) and section 6 (supervisor instructions);
+//   MC68000UM section 8 (timing).
+
 @usableFromInline enum MC68000Instructions {
     /// ORI/ANDI/SUBI/ADDI/EORI (including to CCR/SR) and BTST/BCHG/BCLR/BSET.
     @inlinable static func immediateOrBit<Bus: M68KBus>(_ cpu: inout MC68000, _ opcode: UInt16, memory: inout Bus) throws {

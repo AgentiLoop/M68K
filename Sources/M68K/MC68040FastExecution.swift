@@ -1,3 +1,6 @@
+// Manual: M68000PRM section 4 (MOVE, MOVEA, CLR, ADDQ, SUBQ, DBcc and the other instructions copy
+//   and fill loops use); MC68040UM section 2 (integer unit).
+
 @usableFromInline enum MC68040FastExecution {
     /// The instructions of which loops that copy and fill memory are made, for which
     /// `executeBlockMove` stands in: MOVE.L (Ay)+,(Ax)+, MOVE.L Dy,(Ax)+ and DBF Dn,<label>.
