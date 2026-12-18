@@ -51,6 +51,11 @@ public protocol M68KBus {
     /// bring it up to exactly this instruction when a device is touched. The default does
     /// nothing.
     mutating func runProgress(_ executed: Int)
+    /// A value that stays the same for as long as the 4 KB page of physical memory holding
+    /// `address` is not written by anything (the CPU, DMA, the host), or nil when the bus
+    /// cannot tell. Compiled code (`MC68040BlockCache`) uses it to skip comparing a block's
+    /// words with memory. The default is nil.
+    mutating func codeVersion(at address: UInt32) -> UInt64?
 }
 
 extension M68KBus {
@@ -65,6 +70,7 @@ extension M68KBus {
     @inlinable public mutating func selectTranslation(supervisor: Bool) -> Bool? { nil }
     @inlinable public var needsAttention: Bool { false }
     @inlinable public mutating func runProgress(_ executed: Int) {}
+    @inlinable public mutating func codeVersion(at address: UInt32) -> UInt64? { nil }
 }
 
 /// Word and long accesses as the 68000 makes them: an odd address is an address error and

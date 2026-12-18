@@ -38,6 +38,11 @@ public final class MC68040BlockCache: @unchecked Sendable {
         @usableFromInline var count: UInt8 = 0        // instructions; 0: nothing worth compiling here
         @usableFromInline var words: UInt8 = 0
         @usableFromInline var entry: UInt = 0
+        /// The 4 KB physical page of the words and its `codeVersion` when they last matched
+        /// memory; `versioned` false when the bus gave none.
+        @usableFromInline var codePage: UInt32 = 0
+        @usableFromInline var version: UInt64 = 0
+        @usableFromInline var versioned = false
         @usableFromInline init(pc: UInt32 = 1, supervisor: Bool = false, count: UInt8 = 0, words: UInt8 = 0, entry: UInt = 0) {
             self.pc = pc; self.supervisor = supervisor; self.count = count; self.words = words; self.entry = entry
         }
@@ -172,8 +177,15 @@ public final class MC68040BlockCache: @unchecked Sendable {
         let index = Int(pc >> 1) & ((1 << Self.slotBits) - 1)
         let slot = slots + index
         let stored = words + index * Self.longest
+        // The page's version, read before the words are: a write after this changes it.
+        var codePage: UInt32 = 0, version: UInt64?
+        if let physical = try? memory.translate(pc, write: false) {
+            codePage = physical >> 12
+            version = memory.base.pointee.codeVersion(at: physical)
+        }
         var fresh = slot.pointee.pc == pc && slot.pointee.supervisor == supervisor && stored[0] == opcode
-        if fresh {
+        let unwritten = fresh && slot.pointee.versioned && slot.pointee.codePage == codePage && slot.pointee.version == version
+        if fresh && !unwritten {
             // The rest of the words, read as the interpreter would fetch them.
             for word in 1..<max(1, Int(slot.pointee.words)) where (try? memory.readAlignedWord(at: pc &+ UInt32(word * 2))) != stored[word] {
                 fresh = false
@@ -202,6 +214,10 @@ public final class MC68040BlockCache: @unchecked Sendable {
             }
             compile(slot, stored, pc: pc, supervisor: supervisor, words: found, instructions: instructions)
         }
+        // The words match memory now: the page as it stands vouches for them.
+        slot.pointee.codePage = codePage
+        slot.pointee.version = version ?? 0
+        slot.pointee.versioned = version != nil
         let count = Int(slot.pointee.count)
         guard count >= 2, count <= limit, let entry = UnsafeRawPointer(bitPattern: slot.pointee.entry) else { return 0 }
         if busType != ObjectIdentifier(Base.self) { bind(Base.self) }

@@ -4,12 +4,13 @@ import Testing
 #if arch(arm64)
 // `MC68040.run` with compiled blocks against `run` without, on random programs of compiled
 // instructions (register-only ones and MOVE with memory operands) broken up by NOPs and run
-// in batches of random sizes. The bus mirrors 64 KB of RAM over every address, except a
-// window that answers with a bus error and a window of "device" that asks the run to end
-// and logs each access with the instruction it came from. Above $FFFF the program's own
-// bytes are not mirrored (a store there goes to a shadow copy): a block notices a store into
-// its own code at the addresses it runs from, not through an alias (MC68040BlockCache).
-// Registers, memory, the log and every batch's count must come out the same.
+// in batches of random sizes. Every address is a byte of its own, starting out as the byte
+// of a 64 KB pattern it falls on (the program is in it at $1000), except a window that
+// answers with a bus error and a window of "device" that asks the run to end and logs each
+// access with the instruction it came from. Nothing is reached through two addresses: a
+// block notices a store into its own code only at the addresses it runs from
+// (MC68040BlockCache). Registers, memory, the log and every batch's count must come out
+// the same.
 
 private struct Random {
     var state: UInt64
@@ -27,8 +28,11 @@ private struct BusError: M68KAccessFault, Equatable {
 
 private struct MirrorBus: M68KBus {
     var ram = [UInt8](repeating: 0, count: 0x1_0000)
-    var shadow = [UInt8](repeating: 0, count: 0x1_0000)
-    static let program = 0x1000..<0x1600
+    /// Every byte written, by its whole address.
+    var written: [UInt32: UInt8] = [:]
+    /// Whether the bus reports `codeVersion`: a write counter for each 4 KB page.
+    var versioned = false
+    var pageWrites = [UInt64](repeating: 0, count: 16)
     var needsAttention = false
     var progress = 0
     /// Device accesses: (instructions of the run done, address, value or -1 for a read).
@@ -43,13 +47,16 @@ private struct MirrorBus: M68KBus {
     }
     mutating func readByte(at address: UInt32) throws -> UInt8 {
         if try check(address, write: false) { log.append("\(progress) r \(address)"); return 0xA5 }
-        let index = Int(address & 0xFFFF)
-        return address > 0xFFFF && Self.program.contains(index) ? shadow[index] : ram[index]
+        return written[address] ?? ram[Int(address & 0xFFFF)]
     }
     mutating func writeByte(_ value: UInt8, at address: UInt32) throws {
         if try check(address, write: true) { log.append("\(progress) w \(address) \(value)"); return }
-        let index = Int(address & 0xFFFF)
-        if address > 0xFFFF && Self.program.contains(index) { shadow[index] = value } else { ram[index] = value }
+        pageWrites[Int(address & 0xFFFF) >> 12] &+= 1
+        written[address] = value
+    }
+    mutating func codeVersion(at address: UInt32) -> UInt64? {
+        guard versioned, (address >> 16) & 0xFF != 0x5A, (address >> 16) & 0xFF != 0xDE else { return nil }
+        return pageWrites[Int(address & 0xFFFF) >> 12]
     }
     mutating func readWord(at address: UInt32) throws -> UInt16 {
         UInt16(try readByte(at: address)) << 8 | UInt16(try readByte(at: address &+ 1))
@@ -115,6 +122,7 @@ private func start(_ words: [UInt16], _ random: inout Random) -> (MC68040, Mirro
         bus.ram[0x1000 + index * 2] = UInt8(word >> 8)
         bus.ram[0x1000 + index * 2 + 1] = UInt8(word & 0xFF)
     }
+    bus.versioned = random.below(2) == 0
     var cpu = MC68040()
     cpu.stopsOnIllegalInstruction = false
     cpu.stopsOnAddressError = false
@@ -154,7 +162,7 @@ private func start(_ words: [UInt16], _ random: inout Random) -> (MC68040, Mirro
             total += done
         }
         #expect(compiled == plain, "trial \(trial)")
-        #expect(compiledBus.ram == plainBus.ram && compiledBus.shadow == plainBus.shadow, "trial \(trial)")
+        #expect(compiledBus.written == plainBus.written, "trial \(trial)")
         #expect(compiledBus.log == plainBus.log, "trial \(trial)")
         if !plainBus.log.isEmpty { touched += 1 }
     }
