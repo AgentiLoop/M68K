@@ -455,6 +455,9 @@ enum MC68040BlockCompiler {
 
         case 0x4:
             if op == 0x4E71 { return 1 } // NOP
+            if op & 0xFB80 == 0x4880 && mode >= 2 { // MOVEM (EXT is its mode 0)
+                return emitMovem(words, index: index, pc: pc, &asm, &exits)
+            }
             if op & 0xFFC0 == 0x4840 && mode >= 2 { // PEA: the address, then the push
                 var used = 1
                 guard controlAddress(words, &used, mode: mode, register: low, pc: pc, into: 23, &asm) else { return nil }
@@ -615,37 +618,102 @@ enum MC68040BlockCompiler {
         return true
     }
 
-    /// The address of a control operand ((An), (d16,An), (xxx).W, (xxx).L, (d16,PC)) into
-    /// w`target`, as the interpreter resolves it for LEA, JSR and JMP; false when not compiled.
+    /// The address of a control operand ((An), (d16,An), (d8,An,Xn), (xxx).W, (xxx).L,
+    /// (d16,PC), (d8,PC,Xn)) into w`target`, as the interpreter resolves it for LEA, JSR, JMP,
+    /// PEA and MOVEM; its extension words start at `words[used]`. False when not compiled.
     private static func controlAddress(_ words: [UInt16], _ used: inout Int, mode: Int, register: Int, pc: UInt32,
                                        into target: UInt32, _ asm: inout ARM64Assembler) -> Bool {
+        func word() -> UInt16? {
+            guard used < words.count else { return nil }
+            used += 1
+            return words[used - 1]
+        }
+        func extend(_ word: UInt16) -> UInt32 { UInt32(bitPattern: Int32(Int16(bitPattern: word))) }
         switch (mode, register) {
         case (2, _): asm.ldr(target, block, a(register))
-        case (5, _), (7, 2):
-            guard words.count > 1 else { return false }
-            used = 2
-            if mode == 5 {
-                asm.ldr(target, block, a(register))
-                addDisplacement(&asm, target, words[1])
-            } else {
-                asm.movImm(target, pc &+ 2 &+ UInt32(bitPattern: Int32(Int16(bitPattern: words[1]))))
-            }
+        case (5, _):
+            guard let offset = word() else { return false }
+            asm.ldr(target, block, a(register))
+            addDisplacement(&asm, target, offset)
+        case (7, 2):
+            let base = pc &+ UInt32(used * 2)
+            guard let offset = word() else { return false }
+            asm.movImm(target, base &+ extend(offset))
         case (7, 0):
-            guard words.count > 1 else { return false }
-            used = 2
-            asm.movImm(target, UInt32(bitPattern: Int32(Int16(bitPattern: words[1]))))
+            guard let address = word() else { return false }
+            asm.movImm(target, extend(address))
         case (7, 1):
-            guard words.count > 2 else { return false }
-            used = 3
-            asm.movImm(target, UInt32(words[1]) << 16 | UInt32(words[2]))
+            guard let high = word(), let low = word() else { return false }
+            asm.movImm(target, UInt32(high) << 16 | UInt32(low))
         case (6, _):
             return indexedAddress(words, &used, register: register, into: target, &asm)
         case (7, 3):
-            return indexedAddress(words, &used, register: nil, pcBase: pc &+ 2, into: target, &asm)
+            return indexedAddress(words, &used, register: nil, pcBase: pc &+ UInt32(used * 2), into: target, &asm)
         default:
             return false
         }
         return true
+    }
+
+    /// MOVEM: registers to memory ((An), -(An), (d16,An), (d8,An,Xn), absolute) and memory
+    /// ((An), (An)+, (d16,An), (d8,An,Xn), absolute, PC-relative) to registers, words sign-
+    /// extended. As the interpreter, which works on a copy of the processor: loaded values
+    /// wait in the register block's scratch words until every load is done (a faulting load
+    /// leaves the registers as they were), stores take the registers as they were before the
+    /// instruction (-(An) stores An less the size when An is in the list), and (An)+/-(An)
+    /// write the address register last.
+    private static func emitMovem(_ words: [UInt16], index: Int, pc: UInt32,
+                                  _ asm: inout ARM64Assembler, _ exits: inout [Exit]) -> Int? {
+        let op = Int(words[0])
+        let mode = (op >> 3) & 7, register = op & 7
+        let toRegisters = op & 0x0400 != 0
+        let size = op & 0x40 != 0 ? 4 : 2
+        let step = UInt32(size)
+        guard words.count > 1 else { return nil }
+        let list = Int(words[1])
+        var used = 2
+        func slot(_ index: Int) -> Int { index < 8 ? d(index) : a(index - 8) }
+        if toRegisters {
+            guard mode == 2 || mode == 3 || mode == 5 || mode == 6 || (mode == 7 && register <= 3),
+                  controlAddress(words, &used, mode: mode == 3 ? 2 : mode, register: register, pc: pc, into: 21, &asm)
+            else { return nil }
+            var count = 0
+            for bit in 0..<16 where list & (1 << bit) != 0 {
+                load(&asm, &exits, index: index, pc: pc, size: size)
+                if size == 2 { asm.sxth(23, 23) }
+                asm.str(23, block, MC68040RegisterBlock.scratchOffset + count * 4)
+                asm.addImm(21, 21, step)
+                count += 1
+            }
+            count = 0
+            for bit in 0..<16 where list & (1 << bit) != 0 {
+                asm.ldr(8, block, MC68040RegisterBlock.scratchOffset + count * 4)
+                asm.str(8, block, slot(bit))
+                count += 1
+            }
+            if mode == 3 { asm.str(21, block, a(register)) }
+        } else if mode == 4 {
+            // Bit 0 is A7, bit 15 D0; stored downwards.
+            asm.ldr(22, block, a(register))
+            asm.movReg(25, 22)
+            for bit in 0..<16 where list & (1 << bit) != 0 {
+                let source = 15 - bit
+                asm.subImm(22, 22, step)
+                if source == register + 8 { asm.subImm(23, 25, step) } else { asm.ldr(23, block, slot(source)) }
+                store(&asm, &exits, index: index, pc: pc, size: size)
+            }
+            asm.str(22, block, a(register))
+        } else {
+            guard mode == 2 || mode == 5 || mode == 6 || (mode == 7 && register <= 1),
+                  controlAddress(words, &used, mode: mode, register: register, pc: pc, into: 22, &asm) else { return nil }
+            for bit in 0..<16 where list & (1 << bit) != 0 {
+                asm.ldr(23, block, slot(bit))
+                store(&asm, &exits, index: index, pc: pc, size: size)
+                asm.addImm(22, 22, step)
+            }
+        }
+        stopIfAsked(&asm, &exits, index: index, pc: pc, used: used)
+        return used
     }
 
     /// Push w23 as a long: A7 less 4, the store, then A7 (a faulting store leaves A7 as it was).

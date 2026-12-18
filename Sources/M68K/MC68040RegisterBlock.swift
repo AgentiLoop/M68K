@@ -7,11 +7,14 @@
 /// `store(into:)`.
 ///
 /// Layout, in bytes: D0–D7 at 0, A0–A7 at 32 (A7 the stack pointer SR selects), the PC at
-/// 64, SR at 68 as a 32-bit word, then `helperCount` host addresses compiled code calls.
+/// 64, SR at 68 as a 32-bit word, then `helperCount` host addresses compiled code calls, then
+/// 16 scratch words.
 public final class MC68040RegisterBlock: @unchecked Sendable {
     public static let dataOffset = 0, addressOffset = 32, pcOffset = 64, statusOffset = 68
     public static let helperOffset = 72, helperCount = 8
-    public static let bytes = helperOffset + helperCount * 8
+    /// 16 words compiled code may use for values it is not ready to put in registers yet.
+    public static let scratchOffset = helperOffset + helperCount * 8
+    public static let bytes = scratchOffset + 16 * 4
 
     /// 16-byte aligned; never moves.
     public let base: UnsafeMutableRawPointer

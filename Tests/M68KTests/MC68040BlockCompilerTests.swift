@@ -120,7 +120,8 @@ private func compare(_ program: [UInt16], arena: CodeArena, _ random: inout Rand
                                            (0x4290, 1), (0x42B8, 2), (0x0280, 3), (0x0640, 2), (0x0C01, 2),
                                            (0x2030, 2), (0x203B, 2), (0x41F0, 2), (0x2180, 2), (0x21B0, 3), (0xD0B0, 2),
                                            (0xD190, 1), (0x52A8, 2), (0x4868, 2), (0x4879, 3), (0x8198, 1), (0xB3A0, 1), (0xC3B0, 2), (0x5339, 3),
-                                           (0x0290, 3), (0x0C79, 4), (0x0A28, 3), (0x06B0, 4), (0x0C3A, 3)] {
+                                           (0x0290, 3), (0x0C79, 4), (0x0A28, 3), (0x06B0, 4), (0x0C3A, 3),
+                                           (0x48E7, 2), (0x4CEE, 3), (0x4CDF, 2), (0x48B9, 4), (0x4CFB, 3)] {
         #expect(MC68040BlockCompiler.length(opcode) == words, "\(String(opcode, radix: 16))")
         #expect(!MC68040BlockCompiler.registerOnly(opcode))
     }

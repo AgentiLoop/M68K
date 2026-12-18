@@ -345,3 +345,48 @@ func linkAndUnlinkMatchTheInterpreter(stack: UInt32) throws {
     if stack == 0x0012_8000 { #expect(blocks.instructions == 7) }
 }
 #endif
+
+#if arch(arm64)
+/// MOVEM save and restore against the interpreter: in RAM, on a device, and with a bus error
+/// part-way through the list (the stores before it stay done, no register changes; the
+/// loads before it change no register).
+@Test(arguments: [[UInt32(0x0012_8000), 0x0012_8000], [0x00DE_0400, 0x00DE_0400], [0x005B_0008, 0x0012_8000],
+                  [0x0012_8000, 0x0059_FFF8]])
+func movemMatchesTheInterpreter(addresses: [UInt32]) throws {
+    let stack = addresses[0], loads = addresses[1]
+    let blocks = try #require(MC68040BlockCache())
+    // MOVEM.L D0-D7/A0-A6,-(A7); MOVEQ #0,D0; MOVEQ #0,D5; MOVEM.L (A6)+,D0-D7/A0-A5;
+    // MOVEM.W D1/A2,8(A7); MOVEM.W 8(A7),D3/A4; RTE
+    let words: [UInt16] = [0x48E7, 0xFFFE, 0x7000, 0x7A00, 0x4CDE, 0x3FFF, 0x48AF, 0x0402, 0x0008,
+                           0x4CAF, 0x1008, 0x0008, 0x4E73]
+    var plainBus = MirrorBus()
+    for (index, word) in words.enumerated() {
+        plainBus.ram[0x1000 + index * 2] = UInt8(word >> 8)
+        plainBus.ram[0x1000 + index * 2 + 1] = UInt8(word & 0xFF)
+    }
+    var plain = MC68040()
+    plain.stopsOnIllegalInstruction = false
+    plain.stopsOnAddressError = false
+    plain.statusRegister = 0x2700
+    plain.programCounter = 0x1000
+    for index in 0..<8 { plain[data: index] = 0x1111_1111 &* UInt32(index + 1) }
+    for index in 0..<6 { plain[address: index] = 0x0012_0000 | UInt32(index) << 8 }
+    plain[address: 6] = loads
+    for offset in 0..<64 { _ = try? plainBus.writeByte(UInt8(truncatingIfNeeded: offset * 7 + 1), at: loads &+ UInt32(offset)) }
+    plain.interruptStackPointer = stack
+    var compiled = plain, compiledBus = plainBus
+    for batch in [6, 1, 2, 10] { // the first covers the whole block
+        var done = 0, doneCompiled = 0
+        var thrown: String?, thrownCompiled: String?
+        do { try plain.run(memory: &plainBus, instructions: batch, executed: &done) } catch { thrown = "\(error)" }
+        do {
+            try compiled.run(memory: &compiledBus, instructions: batch, executed: &doneCompiled, routines: NoHostRoutines(), blocks: blocks)
+        } catch { thrownCompiled = "\(error)" }
+        #expect(thrown == thrownCompiled && done == doneCompiled)
+        #expect(compiled == plain && compiledBus.written == plainBus.written && compiledBus.log == plainBus.log)
+        plainBus.needsAttention = false
+        compiledBus.needsAttention = false
+    }
+    if stack == 0x0012_8000 && loads == stack { #expect(blocks.instructions == 6) }
+}
+#endif
