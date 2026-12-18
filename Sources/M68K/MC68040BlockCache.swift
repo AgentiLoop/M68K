@@ -227,6 +227,15 @@ public final class MC68040BlockCache: @unchecked Sendable {
             let room = min(Self.longest, Int(0x1000 - (pc & 0xFFF)) / 2)
             var found: [UInt16] = []
             var instructions = 0
+            if version != nil {
+                // RAM or ROM: read the page on, and let the compiler take what it compiles
+                // (an instruction's extension words can be more than its first word says).
+                found.append(opcode)
+                while found.count < room, let word = try? memory.readAlignedWord(at: pc &+ UInt32(found.count * 2)) {
+                    found.append(word)
+                }
+                instructions = Self.longest
+            } else {
             gather: while found.count < room {
                 let address = pc &+ UInt32(found.count * 2)
                 let first: UInt16
@@ -242,6 +251,7 @@ public final class MC68040BlockCache: @unchecked Sendable {
                 instructions += 1
                 // BRA, BSR, RTS, JSR, JMP (MC68040BlockCompiler.endsBlock)
                 if first & 0xFE00 == 0x6000 || first == 0x4E75 || first & 0xFF80 == 0x4E80 { break }
+            }
             }
             compile(slot, stored, pc: pc, supervisor: supervisor, words: found, instructions: instructions)
         }
@@ -262,7 +272,7 @@ public final class MC68040BlockCache: @unchecked Sendable {
         #if arch(arm64)
         var entry: UInt = 0
         var instructions = instructions, found = found
-        if instructions >= 2 {
+        if !found.isEmpty {
             // An instruction whose extension words the compiler does not take (a full-format
             // index word, say) ends the block before it.
             let (code, count, used) = MC68040BlockCompiler.assemble(found, pc: pc)
