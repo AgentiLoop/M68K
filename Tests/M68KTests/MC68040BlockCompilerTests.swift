@@ -100,8 +100,9 @@ private func compare(_ program: [UInt16], arena: CodeArena, _ random: inout Rand
 }
 
 @Test func compiledOpcodesCoverTheRegisterInstructions() {
-    // MOVEQ alone is 2,048 opcodes; every family here together (NOP included) is 5,889.
-    #expect(compiled.count == 5_889)
+    // MOVEQ alone is 2,048 opcodes; every family here together (NOP, LEA (An),An and the
+    // 576 immediate LSL/LSR/ASR included) is 6,529.
+    #expect(compiled.count == 6_529)
     for opcode: UInt16 in [0x7001, 0x2001, 0x3041, 0x5281, 0x5348, 0xD081, 0x9282, 0xB081, 0xB181,
                            0xC081, 0x8081, 0xD1C1, 0x93C8, 0xB1C9, 0xC141, 0xC149, 0xC189,
                            0x4280, 0x4480, 0x4680, 0x4A80, 0x4840, 0x4880, 0x48C0, 0x49C0] {
@@ -116,11 +117,11 @@ private func compare(_ program: [UInt16], arena: CodeArena, _ random: inout Rand
         #expect(MC68040BlockCompiler.length(opcode) == words, "\(String(opcode, radix: 16))")
         #expect(!MC68040BlockCompiler.registerOnly(opcode))
     }
-    // Not compiled: BSR, 32-bit branches, ADDX, MUL, DIV, ABCD, CMPM, MOVE to SR, indexed
-    // operands, MOVE.B to an address register, RTS, shifts, an ALU result to memory, CLR An,
-    // ANDI to CCR, immediates to memory.
-    for opcode: UInt16 in [0x6100, 0x6102, 0x60FF, 0x6EFF, 0xD181, 0xC0C1, 0x80C1, 0xC101, 0xB188, 0x46C0,
-                           0x2030, 0x203B, 0x1040, 0x4E75, 0xE188, 0xD190, 0x4248, 0x023C, 0x0290, 0x21F0] {
+    // Not compiled: 32-bit branches, ADDX, MUL, DIV, ABCD, CMPM, MOVE to SR, RTE, indexed
+    // operands (also for LEA), MOVE.B to an address register, shifts by a register, memory
+    // shifts, ROL/ROXL, ASL, an ALU result to memory, CLR An, ANDI to CCR, immediates to memory.
+    for opcode: UInt16 in [0x60FF, 0x6EFF, 0xD181, 0xC0C1, 0x80C1, 0xC101, 0xB188, 0x46C0, 0x4E73, 0x41F0,
+                           0x2030, 0x203B, 0x1040, 0xE1A8, 0xE1C0, 0xE198, 0xE180, 0xD190, 0x4248, 0x023C, 0x0290, 0x21F0] {
         #expect(!MC68040BlockCompiler.compiles(opcode), "\(String(opcode, radix: 16))")
     }
 }
@@ -156,11 +157,11 @@ private func compare(_ program: [UInt16], arena: CodeArena, _ random: inout Rand
 }
 
 @Test func assemblyStopsAtTheFirstInstructionItDoesNotCompile() {
-    #expect(MC68040BlockCompiler.assemble([0x7001, 0x5280, 0x4E75, 0x7002], pc: origin).count == 2)
+    #expect(MC68040BlockCompiler.assemble([0x7001, 0x5280, 0x4E73, 0x7002], pc: origin).count == 2)
     // BRA ends the block: nothing after it can run.
     let bra = MC68040BlockCompiler.assemble([0x7001, 0x60FE, 0x7002], pc: origin)
     #expect(bra.count == 2 && bra.words == 2)
-    #expect(MC68040BlockCompiler.assemble([0x4E75], pc: origin).count == 0)
+    #expect(MC68040BlockCompiler.assemble([0x4E73], pc: origin).count == 0)
     #expect(MC68040BlockCompiler.assemble([UInt16](repeating: 0x5280, count: 100), pc: origin).count == MC68040BlockCompiler.maxInstructions)
     // MOVE.L 4(A0),8(A1) takes three words; a missing extension word ends the block before it.
     let move = MC68040BlockCompiler.assemble([0x7001, 0x2368, 0x0004, 0x0008, 0x7002], pc: origin)

@@ -198,8 +198,8 @@ private func start(_ words: [UInt16], _ random: inout Random) -> (MC68040, Mirro
 @Test func aRewrittenBlockIsCompiledAgain() throws {
     let blocks = try #require(MC68040BlockCache())
     var bus = TestBus()
-    // MOVEQ #1,D0; ADDQ.L #1,D0; ADDQ.L #1,D0; RTS (not compiled)
-    for (index, byte) in [0x70, 0x01, 0x52, 0x80, 0x52, 0x80, 0x4E, 0x75].enumerated() { bus.ram[0x1000 + index] = UInt8(byte) }
+    // MOVEQ #1,D0; ADDQ.L #1,D0; ADDQ.L #1,D0; RTE (not compiled)
+    for (index, byte) in [0x70, 0x01, 0x52, 0x80, 0x52, 0x80, 0x4E, 0x73].enumerated() { bus.ram[0x1000 + index] = UInt8(byte) }
     var cpu = MC68040()
     cpu.statusRegister = 0x2700
     func runFrom(_ cpu: inout MC68040) throws {
@@ -218,9 +218,9 @@ private func start(_ words: [UInt16], _ random: inout Random) -> (MC68040, Mirro
 @Test func aBlockThatStoresIntoItselfEndsAfterTheStore() throws {
     let blocks = try #require(MC68040BlockCache())
     var bus = TestBus()
-    // MOVE.W D1,(A0); MOVEQ #1,D0; MOVEQ #2,D0; RTS  with A0 at the second MOVEQ and
+    // MOVE.W D1,(A0); MOVEQ #1,D0; MOVEQ #2,D0; RTE  with A0 at the second MOVEQ and
     // D1 = MOVEQ #7,D0: the interpreter then runs MOVEQ #7,D0.
-    for (index, byte) in [0x30, 0x81, 0x70, 0x01, 0x70, 0x02, 0x4E, 0x75].enumerated() { bus.ram[0x1000 + index] = UInt8(byte) }
+    for (index, byte) in [0x30, 0x81, 0x70, 0x01, 0x70, 0x02, 0x4E, 0x73].enumerated() { bus.ram[0x1000 + index] = UInt8(byte) }
     var cpu = MC68040()
     cpu.statusRegister = 0x2700
     cpu[address: 0] = 0x1004
@@ -267,5 +267,44 @@ func aLoopBackToTheBlockStartStaysCompiled(device: Bool) throws {
         // Whole passes ran in a few block runs, not one a pass.
         #expect(blocks.runs < 20 && blocks.instructions > 3_900)
     }
+}
+#endif
+
+#if arch(arm64)
+/// Calls and returns (BSR, JSR (xxx).L, JSR (d16,PC), JMP (An), RTS) against the
+/// interpreter, with the stack in RAM, on a device, and where it bus-errors.
+@Test(arguments: [UInt32(0x0012_8000), 0x00DE_0400, 0x005A_0400])
+func callsAndReturnsMatchTheInterpreter(stack: UInt32) throws {
+    let blocks = try #require(MC68040BlockCache())
+    // $1000 MOVEQ #3,D1; $1002 BSR.S $1010; $1004 JSR $1016.L; $100A JSR ($A,PC) = $1016;
+    // $100E JMP (A0) with A0 = $1002, round again. $1010 ADDQ.L #1,D0; RTS. $1016 RTS.
+    let words: [UInt16] = [0x7203, 0x610C, 0x4EB9, 0x0000, 0x1016, 0x4EBA, 0x000A, 0x4ED0,
+                           0x5280, 0x4E75, 0x5482, 0x4E75, 0x5381, 0x4E75, 0x4E71, 0x60FE]
+    var plainBus = MirrorBus()
+    for (index, word) in words.enumerated() {
+        plainBus.ram[0x1000 + index * 2] = UInt8(word >> 8)
+        plainBus.ram[0x1000 + index * 2 + 1] = UInt8(word & 0xFF)
+    }
+    var plain = MC68040()
+    plain.stopsOnIllegalInstruction = false
+    plain.stopsOnAddressError = false
+    plain.statusRegister = 0x2700
+    plain.programCounter = 0x1000
+    plain[address: 0] = 0x1002
+    plain.interruptStackPointer = stack
+    var compiled = plain, compiledBus = plainBus
+    for batch in [1, 2, 3, 7, 40, 100] {
+        var done = 0, doneCompiled = 0
+        var thrown: String?, thrownCompiled: String?
+        do { try plain.run(memory: &plainBus, instructions: batch, executed: &done) } catch { thrown = "\(error)" }
+        do {
+            try compiled.run(memory: &compiledBus, instructions: batch, executed: &doneCompiled, routines: NoHostRoutines(), blocks: blocks)
+        } catch { thrownCompiled = "\(error)" }
+        #expect(thrown == thrownCompiled && done == doneCompiled)
+        #expect(compiled == plain && compiledBus.written == plainBus.written && compiledBus.log == plainBus.log)
+        plainBus.needsAttention = false
+        compiledBus.needsAttention = false
+    }
+    if stack == 0x0012_8000 { #expect(blocks.runs > 5) }
 }
 #endif
