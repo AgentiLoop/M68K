@@ -62,7 +62,8 @@ public final class MC68040RegisterBlock: @unchecked Sendable {
     }
 
     /// Copy the registers back. Compiled code never changes S or M, so A7 goes back to the
-    /// stack pointer it came from; only the condition codes of SR are taken back.
+    /// stack pointer it came from; the rest of SR (the condition codes, the interrupt mask a
+    /// MOVE to SR set) is taken back.
     @inlinable public func store(into cpu: inout MC68040) {
         var addresses = base.load(fromByteOffset: Self.addressOffset, as: SIMD8<UInt32>.self)
         cpu[address: 7] = addresses[7]
@@ -70,6 +71,6 @@ public final class MC68040RegisterBlock: @unchecked Sendable {
         cpu.dataRegisters.storage = base.load(fromByteOffset: Self.dataOffset, as: SIMD8<UInt32>.self)
         cpu.addressRegisters.storage = addresses
         cpu.programCounter = programCounter
-        cpu.status = cpu.status & 0xFF00 | status & 0x00FF
+        cpu.status = cpu.status & 0x3000 | status & ~0x3000
     }
 }

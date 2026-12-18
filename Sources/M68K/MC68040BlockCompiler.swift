@@ -30,7 +30,7 @@
 enum MC68040BlockCompiler {
     typealias Entry = @convention(c) (UnsafeMutableRawPointer, UnsafeMutableRawPointer?, UInt32) -> UInt32
     static let maxInstructions = 32
-    static let loadHelper = 0, storeHelper = 1, interpretHelper = 2
+    static let loadHelper = 0, storeHelper = 1, interpretHelper = 2, controlHelper = 3
 
     /// Host registers: x19 the register block, x20 the context, w21/w22 the source and
     /// destination addresses, w23 the value moved, w24/w25 the updated source and
@@ -61,7 +61,8 @@ enum MC68040BlockCompiler {
 
     /// One word, no memory access and no branch: code that needs no context and calls nothing.
     static func registerOnly(_ opcode: UInt16) -> Bool {
-        guard !isBranch(opcode), !endsBlock(opcode) else { return false }
+        // MOVE SR,Dn leaves the block in user mode: not a plain register instruction.
+        guard !isBranch(opcode), !endsBlock(opcode), opcode & 0xFFF8 != 0x40C0 else { return false }
         var scratch = ARM64Assembler(block: block)
         var exits: [Exit] = []
         return emit([opcode], index: 0, pc: 0, start: 1, &scratch, &exits) == 1 && !scratch.callsHelper
@@ -182,7 +183,13 @@ enum MC68040BlockCompiler {
     /// BRA: nothing after it in a block runs.
     /// BRA, BSR, RTS, JSR, JMP: nothing after it in a block runs.
     static func endsBlock(_ opcode: UInt16) -> Bool {
-        opcode & 0xFE00 == 0x6000 || opcode == 0x4E75 || opcode & 0xFF80 == 0x4E80
+        opcode & 0xFE00 == 0x6000 || opcode == 0x4E75 || opcode & 0xFF80 == 0x4E80 || writesStatus(opcode)
+    }
+
+    /// MOVE Dn/#data,SR and ORI/ANDI/EORI #data,SR: the interrupt mask may change, so the run
+    /// loop must look at it at once.
+    static func writesStatus(_ opcode: UInt16) -> Bool {
+        opcode & 0xFFF8 == 0x46C0 || opcode == 0x46FC || opcode == 0x007C || opcode == 0x027C || opcode == 0x0A7C
     }
 
     // MARK: - Pieces
@@ -489,6 +496,34 @@ enum MC68040BlockCompiler {
 
         case 0x4:
             if op == 0x4E71 { return 1 } // NOP
+            if op & 0xFFF8 == 0x40C0 { // MOVE SR,Dn (privileged on the 68040)
+                leaveUnlessSupervisor(&asm, &exits, index: index, pc: pc)
+                asm.ldr(9, block, status)
+                storeData(&asm, 9, low, size: 2)
+                return 1
+            }
+            if op & 0xFFF8 == 0x46C0 || op == 0x46FC { // MOVE Dn/#data,SR
+                var used = 1
+                if op == 0x46FC {
+                    guard words.count > 1 else { return nil }
+                    used = 2
+                }
+                leaveUnlessSupervisor(&asm, &exits, index: index, pc: pc)
+                if op == 0x46FC { asm.movImm(9, UInt32(words[1])) } else { asm.ldr(9, block, d(low)) }
+                writeStatus(&asm, &exits, index: index, pc: pc, used: used)
+                return used
+            }
+            if op == 0x4E7A { // MOVEC Rc,Rn (reads)
+                guard words.count > 1, controlRegisters.contains(Int(words[1]) & 0xFFF) else { return nil }
+                leaveUnlessSupervisor(&asm, &exits, index: index, pc: pc)
+                asm.movX(0, 20)
+                asm.movImm(1, UInt32(words[1]) & 0xFFF)
+                asm.ldrX(16, block, MC68040RegisterBlock.helperOffset + controlHelper * 8)
+                asm.blr(16)
+                let target = (Int(words[1]) >> 12) & 7
+                asm.str(0, block, words[1] & 0x8000 != 0 ? a(target) : d(target))
+                return 2
+            }
             if op & 0xFFC0 == 0x4C00 { return emitMultiplyLong(words, index: index, pc: pc, &asm, &exits) }
             if op & 0xFB80 == 0x4880 && mode >= 2 { // MOVEM (EXT is its mode 0)
                 return emitMovem(words, index: index, pc: pc, &asm, &exits)
@@ -554,6 +589,19 @@ enum MC68040BlockCompiler {
                 return emitTestOrClear(words, index: index, pc: pc, &asm, &exits)
             }
             return emitMiscellaneous(op, &asm) ? 1 : nil
+
+        case 0x0 where op == 0x007C || op == 0x027C || op == 0x0A7C: // ORI, ANDI, EORI #data,SR
+            guard words.count > 1 else { return nil }
+            leaveUnlessSupervisor(&asm, &exits, index: index, pc: pc)
+            asm.ldr(8, block, status)
+            asm.movImm(10, UInt32(words[1]))
+            switch op {
+            case 0x007C: asm.orrReg(9, 8, 10)
+            case 0x027C: asm.andReg(9, 8, 10)
+            default: asm.eorReg(9, 8, 10)
+            }
+            writeStatus(&asm, &exits, index: index, pc: pc, used: 2)
+            return 2
 
         case 0x0 where mode == 0 && sizeField != 3 && [0x0000, 0x0200, 0x0400, 0x0600, 0x0A00, 0x0C00].contains(op & 0x0F00):
             return emitImmediate(words, &asm)
@@ -1069,6 +1117,40 @@ enum MC68040BlockCompiler {
         }
         if read { stopIfAsked(&asm, &exits, index: index, pc: pc, used: used) }
         return used
+    }
+
+    /// The 68040 control registers MOVEC reads here (MC68040UM 1.3.3; as the interpreter).
+    static let controlRegisters: Set<Int> = [0x000, 0x001, 0x002, 0x003, 0x004, 0x005, 0x006, 0x007,
+                                             0x800, 0x801, 0x803, 0x804, 0x805, 0x806, 0x807]
+
+    /// In user mode the block leaves before instruction `index`: the interpreter takes the
+    /// privilege violation.
+    private static func leaveUnlessSupervisor(_ asm: inout ARM64Assembler, _ exits: inout [Exit], index: Int, pc: UInt32) {
+        let before = asm.label()
+        exits.append(Exit(label: before, count: index, pc: pc))
+        asm.ldr(8, block, status)
+        asm.tbz(8, 13, before)
+    }
+
+    /// SR = w9 & $F71F, the instruction `used` words long; the block ends after it. When S or
+    /// M would change, or a trace bit be set, the block leaves before it for the interpreter
+    /// (the stack pointer the register block holds is the one SR names).
+    private static func writeStatus(_ asm: inout ARM64Assembler, _ exits: inout [Exit], index: Int, pc: UInt32, used: Int) {
+        let before = asm.label(), after = asm.label()
+        exits.append(Exit(label: before, count: index, pc: pc))
+        exits.append(Exit(label: after, count: index + 1, pc: pc &+ UInt32(used * 2)))
+        asm.movImm(10, 0xF71F)
+        asm.andReg(9, 9, 10)
+        asm.ldr(8, block, status)
+        asm.eorReg(10, 8, 9)
+        asm.movImm(11, 0x3000)
+        asm.andReg(10, 10, 11)
+        asm.cbnz(10, before)
+        asm.movImm(11, 0xC000)
+        asm.andReg(10, 9, 11)
+        asm.cbnz(10, before)
+        asm.str(9, block, status)
+        asm.b(after)
     }
 
     /// After an instruction that touched memory: leave the block if a helper asked to stop.

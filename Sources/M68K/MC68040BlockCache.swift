@@ -9,6 +9,9 @@ private let blockLoad: @convention(c) (UnsafeMutableRawPointer, UInt32, UInt32) 
 private let blockInterpret: @convention(c) (UnsafeMutableRawPointer, UInt32) -> UInt32 = { context, index in
     Unmanaged<MC68040BlockCache>.fromOpaque(context)._withUnsafeGuaranteedRef { $0.interpreter(index) }
 }
+private let blockControl: @convention(c) (UnsafeMutableRawPointer, UInt32) -> UInt32 = { context, control in
+    Unmanaged<MC68040BlockCache>.fromOpaque(context)._withUnsafeGuaranteedRef { $0.controlRegister(control) }
+}
 private let blockStore: @convention(c) (UnsafeMutableRawPointer, UInt32, UInt32, UInt32) -> UInt32 = { context, address, value, info in
     Unmanaged<MC68040BlockCache>.fromOpaque(context)._withUnsafeGuaranteedRef { $0.storer(address, value, info) }
 }
@@ -99,6 +102,7 @@ public final class MC68040BlockCache: @unchecked Sendable {
         registers.setHelper(MC68040BlockCompiler.loadHelper, unsafeBitCast(blockLoad, to: UInt.self))
         registers.setHelper(MC68040BlockCompiler.storeHelper, unsafeBitCast(blockStore, to: UInt.self))
         registers.setHelper(MC68040BlockCompiler.interpretHelper, unsafeBitCast(blockInterpret, to: UInt.self))
+        registers.setHelper(MC68040BlockCompiler.controlHelper, unsafeBitCast(blockControl, to: UInt.self))
         #else
         return nil
         #endif
@@ -185,6 +189,31 @@ public final class MC68040BlockCache: @unchecked Sendable {
             return 0
         }
         busType = ObjectIdentifier(Base.self)
+    }
+
+    /// MOVEC's value of control register `control` (one of `MC68040BlockCompiler
+    /// .controlRegisters`), in supervisor mode: the processor's own, except the active stack
+    /// pointer, which the register block holds as A7 while the block runs.
+    @usableFromInline func controlRegister(_ control: UInt32) -> UInt32 {
+        let cpu = processor.unsafelyUnwrapped
+        let master = cpu.pointee.status & 0x1000 != 0
+        switch control {
+        case 0x000: return cpu.pointee.sourceFunctionCode
+        case 0x001: return cpu.pointee.destinationFunctionCode
+        case 0x002: return cpu.pointee.cacheControlRegister
+        case 0x003: return cpu.pointee.translationControlRegister
+        case 0x004: return cpu.pointee.instructionTransparentTranslationRegister0
+        case 0x005: return cpu.pointee.instructionTransparentTranslationRegister1
+        case 0x006: return cpu.pointee.dataTransparentTranslationRegister0
+        case 0x007: return cpu.pointee.dataTransparentTranslationRegister1
+        case 0x800: return cpu.pointee.userStackPointer
+        case 0x801: return cpu.pointee.vectorBaseRegister
+        case 0x803: return master ? registers[address: 7] : cpu.pointee.masterStackPointer
+        case 0x804: return master ? cpu.pointee.interruptStackPointer : registers[address: 7]
+        case 0x805: return cpu.pointee.mmuStatusRegister
+        case 0x806: return cpu.pointee.userRootPointer
+        default: return cpu.pointee.supervisorRootPointer
+        }
     }
 
     /// The error a block's access threw, once: the run loop throws it as the instruction at
@@ -283,7 +312,8 @@ public final class MC68040BlockCache: @unchecked Sendable {
                 found += instruction
                 instructions += 1
                 // BRA, BSR, RTS, JSR, JMP (MC68040BlockCompiler.endsBlock)
-                if first & 0xFE00 == 0x6000 || first == 0x4E75 || first & 0xFF80 == 0x4E80 { break }
+                if first & 0xFE00 == 0x6000 || first == 0x4E75 || first & 0xFF80 == 0x4E80
+                    || first & 0xFFF8 == 0x46C0 || first == 0x46FC || first == 0x007C || first == 0x027C || first == 0x0A7C { break }
             }
             }
             compile(slot, stored, pc: pc, supervisor: supervisor, words: found, instructions: instructions)

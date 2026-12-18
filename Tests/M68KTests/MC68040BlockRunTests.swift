@@ -397,8 +397,8 @@ func movemMatchesTheInterpreter(addresses: [UInt32]) throws {
 /// rest come out as without blocks.
 @Test(arguments: [
     [UInt16(0x7005), 0x80C1, 0x7203],          // MOVEQ; DIVU.W D1,D0 by zero; MOVEQ
-    [0x7005, 0x46FC, 0x0700, 0x7203],          // MOVEQ; MOVE #$0700,SR (to user mode); MOVEQ
-    [0x7005, 0x4E7A, 0x0801, 0x7203],          // MOVEQ; MOVEC VBR,D0; MOVEQ
+    [0x7005, 0x46D0, 0x7203],                  // MOVEQ; MOVE (A0),SR (A0 at $0000: $0000, user mode); MOVEQ
+    [0x7005, 0x4E7B, 0x0801, 0x7203],          // MOVEQ; MOVEC D0,VBR; MOVEQ
     [0x7005, 0x4E43, 0x7203],                  // MOVEQ; TRAP #3; MOVEQ
     [0x7005, 0x4E72, 0x2700, 0x7203],          // MOVEQ; STOP #$2700; MOVEQ
     [0x7005, 0xE9C0, 0x0108, 0x7203],          // MOVEQ; BFEXTU D0{4:8},D0; MOVEQ
@@ -432,5 +432,54 @@ func blocksHandUncompiledInstructionsToTheInterpreter(words: [UInt16]) throws {
         #expect(compiled == plain && compiledBus.written == plainBus.written)
     }
     #expect(blocks.interpreted >= 1)
+}
+#endif
+
+#if arch(arm64)
+/// MOVE to and from SR, ORI/ANDI/EORI to SR and MOVEC reads in blocks, against the
+/// interpreter, in supervisor mode on the ISP and on the MSP and in user mode (privilege
+/// violation): mask changes, a switch of stack pointer (left to the interpreter), and the
+/// stack pointers MOVEC reads while the active one is held by the block.
+@Test(arguments: [UInt16(0x2700), 0x3700, 0x0700, 0x2004])
+func statusAndControlInBlocksMatchTheInterpreter(start: UInt16) throws {
+    let programs: [[UInt16]] = [
+        [0x7005, 0x40C1, 0x46FC, 0x2500, 0x7203],                 // MOVE SR,D1; MOVE #$2500,SR
+        [0x7005, 0x007C, 0x0700, 0x7203],                         // ORI #$0700,SR
+        [0x7005, 0x027C, 0xF8FF, 0x7203],                         // ANDI #$F8FF,SR
+        [0x7005, 0x0A7C, 0x0005, 0x7203],                         // EORI #5,SR
+        [0x7005, 0x343C, 0x3700, 0x46C2, 0x7203],                 // MOVE #$3700,D2; MOVE D2,SR (to the MSP)
+        [0x7005, 0x4E7A, 0x8804, 0x4E7A, 0x9803, 0x4E7A, 0x2800, 0x4E7A, 0x3801, 0x7203], // MOVEC ISP,A0; MSP,A1; USP,D2; VBR,D3
+        [0x7005, 0x4E7A, 0x0002, 0x4E7A, 0x1003, 0x7203],         // MOVEC CACR,D0; TC,D1
+    ]
+    for words in programs {
+        let blocks = try #require(MC68040BlockCache())
+        var plainBus = MirrorBus()
+        plainBus.versioned = true
+        for (index, word) in (words + [0x4E71, 0x60FE]).enumerated() {
+            plainBus.ram[0x1000 + index * 2] = UInt8(word >> 8)
+            plainBus.ram[0x1000 + index * 2 + 1] = UInt8(word & 0xFF)
+        }
+        var plain = MC68040()
+        plain.stopsOnIllegalInstruction = false
+        plain.statusRegister = start
+        plain.programCounter = 0x1000
+        plain.interruptStackPointer = 0x0012_8000
+        plain.masterStackPointer = 0x0012_6000
+        plain.userStackPointer = 0x0012_4000
+        plain.vectorBaseRegister = 0x0012_0000
+        plain.cacheControlRegister = 0x8000_8000
+        var compiled = plain, compiledBus = plainBus
+        for batch in [12, 3] {
+            var done = 0, doneCompiled = 0
+            var thrown: String?, thrownCompiled: String?
+            do { try plain.run(memory: &plainBus, instructions: batch, executed: &done) } catch { thrown = "\(error)" }
+            do {
+                try compiled.run(memory: &compiledBus, instructions: batch, executed: &doneCompiled, routines: NoHostRoutines(), blocks: blocks)
+            } catch { thrownCompiled = "\(error)" }
+            #expect(thrown == thrownCompiled && done == doneCompiled, "\(words.map { String($0, radix: 16) })")
+            #expect(compiled == plain && compiledBus.written == plainBus.written, "\(words.map { String($0, radix: 16) })")
+        }
+        if start & 0x2000 != 0 { #expect(blocks.instructions > blocks.interpreted, "\(words.map { String($0, radix: 16) })") }
+    }
 }
 #endif

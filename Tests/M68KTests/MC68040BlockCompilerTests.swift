@@ -124,15 +124,16 @@ private func compare(_ program: [UInt16], arena: CodeArena, _ random: inout Rand
                                            (0x0290, 3), (0x0C79, 4), (0x0A28, 3), (0x06B0, 4), (0x0C3A, 3),
                                            (0x48E7, 2), (0x4CEE, 3), (0x4CDF, 2), (0x48B9, 4), (0x4CFB, 3),
                                            (0xC0D0, 1), (0xC1E8, 2), (0x4C00, 2), (0x4C28, 3), (0xB188, 1), (0xB308, 1),
-                                           (0x0810, 2), (0x08E8, 3), (0x0150, 1), (0x01F9, 3), (0x013C, 2)] {
+                                           (0x0810, 2), (0x08E8, 3), (0x0150, 1), (0x01F9, 3), (0x013C, 2),
+                                           (0x40C0, 1), (0x46C3, 1), (0x46FC, 2), (0x007C, 2), (0x027C, 2), (0x4E7A, 2)] {
         #expect(MC68040BlockCompiler.length(opcode) == words, "\(String(opcode, radix: 16))")
         #expect(!MC68040BlockCompiler.registerOnly(opcode))
     }
-    // Not compiled: CHK, BTST #n,An (invalid), MOVEP, ADDX, DIV, ABCD, MOVE to SR,
+    // Not compiled: CHK, BTST #n,An (invalid), MOVEP, ADDX, DIV, ABCD, MOVE (An),SR, MOVEC writes,
     // RTE, MOVE.B to an address register, memory shifts and rotates, an
     // ALU result to a PC-relative operand, CLR An, ANDI to CCR or SR, Scc of memory.
-    for opcode: UInt16 in [0x4180, 0xD181, 0x80C1, 0xC101, 0x46C0, 0x4E73,
-                           0x1040, 0xE1C0, 0xE1F8, 0xE7D0, 0x0808, 0x0108, 0xD1BA, 0x4248, 0x023C, 0x027C, 0x52D0] {
+    for opcode: UInt16 in [0x4180, 0xD181, 0x80C1, 0xC101, 0x46D0, 0x4E73,
+                           0x1040, 0xE1C0, 0xE1F8, 0xE7D0, 0x0808, 0x0108, 0xD1BA, 0x4248, 0x023C, 0x52D0, 0x4E7B] {
         #expect(!MC68040BlockCompiler.compiles(opcode), "\(String(opcode, radix: 16))")
     }
 }
