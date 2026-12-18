@@ -100,8 +100,8 @@ private func compare(_ program: [UInt16], arena: CodeArena, _ random: inout Rand
 }
 
 @Test func compiledOpcodesCoverTheRegisterInstructions() {
-    // MOVEQ alone is 2,048 opcodes; every family here together is 5,888.
-    #expect(compiled.count == 5_888)
+    // MOVEQ alone is 2,048 opcodes; every family here together (NOP included) is 5,889.
+    #expect(compiled.count == 5_889)
     for opcode: UInt16 in [0x7001, 0x2001, 0x3041, 0x5281, 0x5348, 0xD081, 0x9282, 0xB081, 0xB181,
                            0xC081, 0x8081, 0xD1C1, 0x93C8, 0xB1C9, 0xC141, 0xC149, 0xC189,
                            0x4280, 0x4480, 0x4680, 0x4A80, 0x4840, 0x4880, 0x48C0, 0x49C0] {
@@ -109,14 +109,18 @@ private func compare(_ program: [UInt16], arena: CodeArena, _ random: inout Rand
     }
     // MOVE with memory operands compiles, with its extension words, but is not register-only.
     for (opcode, words): (UInt16, Int) in [(0x2010, 1), (0x2081, 1), (0x20D9, 1), (0x2121, 1), (0x2028, 2),
-                                           (0x2168, 3), (0x1F00, 1), (0x3228, 2)] {
+                                           (0x2168, 3), (0x1F00, 1), (0x3228, 2), (0x203C, 3), (0x103C, 2),
+                                           (0x2038, 2), (0x21C0, 2), (0x23F9, 5), (0x203A, 2), (0xD0B9, 3),
+                                           (0xB0A8, 2), (0xD1D0, 1), (0x4A90, 1), (0x4AB9, 3), (0x4A3C, 2),
+                                           (0x4290, 1), (0x42B8, 2), (0x0280, 3), (0x0640, 2), (0x0C01, 2)] {
         #expect(MC68040BlockCompiler.length(opcode) == words, "\(String(opcode, radix: 16))")
         #expect(!MC68040BlockCompiler.registerOnly(opcode))
     }
-    // Not compiled: branches, ADDX, MUL, DIV, ABCD, CMPM, MOVE to SR, immediate, absolute,
-    // indexed and PC-relative operands, MOVE.B to an address register.
-    for opcode: UInt16 in [0x6100, 0x6102, 0x60FF, 0x6EFF, 0xD181, 0xC0C1, 0x80C1, 0xC101, 0xB188, 0x46C0, 0x203C,
-                           0x2038, 0x2030, 0x203A, 0x21C0, 0x1040, 0x4E75, 0x4E71, 0xE188] {
+    // Not compiled: BSR, 32-bit branches, ADDX, MUL, DIV, ABCD, CMPM, MOVE to SR, indexed
+    // operands, MOVE.B to an address register, RTS, shifts, an ALU result to memory, CLR An,
+    // ANDI to CCR, immediates to memory.
+    for opcode: UInt16 in [0x6100, 0x6102, 0x60FF, 0x6EFF, 0xD181, 0xC0C1, 0x80C1, 0xC101, 0xB188, 0x46C0,
+                           0x2030, 0x203B, 0x1040, 0x4E75, 0xE188, 0xD190, 0x4248, 0x023C, 0x0290, 0x21F0] {
         #expect(!MC68040BlockCompiler.compiles(opcode), "\(String(opcode, radix: 16))")
     }
 }

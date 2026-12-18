@@ -30,8 +30,10 @@ private struct MirrorBus: M68KBus {
     var ram = [UInt8](repeating: 0, count: 0x1_0000)
     /// Every byte written, by its whole address.
     var written: [UInt32: UInt8] = [:]
-    /// Whether the bus reports `codeVersion`: a write counter for each 4 KB page.
+    /// Whether the bus reports `codeVersion`: a write counter for each 4 KB page, above a
+    /// value of this bus's own, as a machine's versions never repeat (the cache outlives buses).
     var versioned = false
+    var epoch: UInt64 = 0
     var pageWrites = [UInt64](repeating: 0, count: 16)
     var needsAttention = false
     var progress = 0
@@ -56,7 +58,7 @@ private struct MirrorBus: M68KBus {
     }
     mutating func codeVersion(at address: UInt32) -> UInt64? {
         guard versioned, (address >> 16) & 0xFF != 0x5A, (address >> 16) & 0xFF != 0xDE else { return nil }
-        return pageWrites[Int(address & 0xFFFF) >> 12]
+        return epoch << 32 | pageWrites[Int(address & 0xFFFF) >> 12]
     }
     mutating func readWord(at address: UInt32) throws -> UInt16 {
         UInt16(try readByte(at: address)) << 8 | UInt16(try readByte(at: address &+ 1))
@@ -76,6 +78,18 @@ private struct MirrorBus: M68KBus {
 }
 
 private let registerOpcodes = (0...0xFFFF).map(UInt16.init).filter(MC68040BlockCompiler.registerOnly)
+/// Every other compiled instruction that is not a branch, and its words.
+private let otherOpcodes = (0...0xFFFF).map(UInt16.init).filter {
+    MC68040BlockCompiler.compiles($0) && !MC68040BlockCompiler.registerOnly($0) && !MC68040BlockCompiler.isBranch($0)
+}
+
+/// Any of `otherOpcodes`, with extension words that make useful addresses and values.
+private func otherInstruction(_ random: inout Random) -> [UInt16] {
+    let opcode = otherOpcodes[random.below(otherOpcodes.count)]
+    let extra = MC68040BlockCompiler.length(opcode) - 1
+    let choices: [UInt16] = [0, 2, 4, 0x7FFE, 0xFFFE, 0x8000, 1, 0x0012, 0x00DE, 0x005A, 0x1040, 0x7000]
+    return [opcode] + (0..<extra).map { _ in random.below(3) == 0 ? UInt16(truncatingIfNeeded: random.next()) : choices[random.below(choices.count)] }
+}
 
 /// MOVE or MOVEA with a random size and operands, at least one of them in memory.
 private func memoryMove(_ random: inout Random) -> [UInt16] {
@@ -106,7 +120,8 @@ private func program(_ random: inout Random) -> [UInt16] {
             case 2: words.append(0x4E71)
             default: words.append(UInt16(0x6200 | random.below(14) << 8) | (span == 0 ? 2 : span & 0xFF))
             }
-        case 1, 2, 3, 4: words += memoryMove(&random)
+        case 1, 2: words += memoryMove(&random)
+        case 3, 4: words += otherInstruction(&random)
         default: words.append(registerOpcodes[random.below(registerOpcodes.count)])
         }
     }
@@ -131,6 +146,7 @@ private func start(_ words: [UInt16], _ random: inout Random) -> (MC68040, Mirro
         bus.ram[0x1000 + index * 2 + 1] = UInt8(word & 0xFF)
     }
     bus.versioned = random.below(2) == 0
+    bus.epoch = random.next() & 0xFFFF_FFFF
     var cpu = MC68040()
     cpu.stopsOnIllegalInstruction = false
     cpu.stopsOnAddressError = false
@@ -182,8 +198,8 @@ private func start(_ words: [UInt16], _ random: inout Random) -> (MC68040, Mirro
 @Test func aRewrittenBlockIsCompiledAgain() throws {
     let blocks = try #require(MC68040BlockCache())
     var bus = TestBus()
-    // MOVEQ #1,D0; ADDQ.L #1,D0; ADDQ.L #1,D0; NOP
-    for (index, byte) in [0x70, 0x01, 0x52, 0x80, 0x52, 0x80, 0x4E, 0x71].enumerated() { bus.ram[0x1000 + index] = UInt8(byte) }
+    // MOVEQ #1,D0; ADDQ.L #1,D0; ADDQ.L #1,D0; RTS (not compiled)
+    for (index, byte) in [0x70, 0x01, 0x52, 0x80, 0x52, 0x80, 0x4E, 0x75].enumerated() { bus.ram[0x1000 + index] = UInt8(byte) }
     var cpu = MC68040()
     cpu.statusRegister = 0x2700
     func runFrom(_ cpu: inout MC68040) throws {
@@ -202,9 +218,9 @@ private func start(_ words: [UInt16], _ random: inout Random) -> (MC68040, Mirro
 @Test func aBlockThatStoresIntoItselfEndsAfterTheStore() throws {
     let blocks = try #require(MC68040BlockCache())
     var bus = TestBus()
-    // MOVE.W D1,(A0); MOVEQ #1,D0; MOVEQ #2,D0; NOP  with A0 at the second MOVEQ and
+    // MOVE.W D1,(A0); MOVEQ #1,D0; MOVEQ #2,D0; RTS  with A0 at the second MOVEQ and
     // D1 = MOVEQ #7,D0: the interpreter then runs MOVEQ #7,D0.
-    for (index, byte) in [0x30, 0x81, 0x70, 0x01, 0x70, 0x02, 0x4E, 0x71].enumerated() { bus.ram[0x1000 + index] = UInt8(byte) }
+    for (index, byte) in [0x30, 0x81, 0x70, 0x01, 0x70, 0x02, 0x4E, 0x75].enumerated() { bus.ram[0x1000 + index] = UInt8(byte) }
     var cpu = MC68040()
     cpu.statusRegister = 0x2700
     cpu[address: 0] = 0x1004

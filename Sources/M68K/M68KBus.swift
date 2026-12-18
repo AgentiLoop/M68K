@@ -54,7 +54,9 @@ public protocol M68KBus {
     /// A value that stays the same for as long as the 4 KB page of physical memory holding
     /// `address` is not written by anything (the CPU, DMA, the host), or nil when the bus
     /// cannot tell. Compiled code (`MC68040BlockCache`) uses it to skip comparing a block's
-    /// words with memory. The default is nil.
+    /// words with memory. A value must never come back for different contents while the
+    /// same `MC68040BlockCache` is in use (a new bus with the same cache must not start its
+    /// counting over). The default is nil.
     mutating func codeVersion(at address: UInt32) -> UInt64?
 }
 

@@ -50,7 +50,7 @@ enum MC68040BlockCompiler {
     static func length(_ opcode: UInt16) -> Int {
         var scratch = ARM64Assembler(block: block)
         var exits: [Exit] = []
-        return emit([opcode, 0, 0], index: 0, pc: 0, start: 1, &scratch, &exits) ?? 0
+        return emit([opcode, 0, 0, 0, 0], index: 0, pc: 0, start: 1, &scratch, &exits) ?? 0
     }
 
     static func compiles(_ opcode: UInt16) -> Bool { length(opcode) > 0 }
@@ -381,17 +381,96 @@ enum MC68040BlockCompiler {
             return 1
 
         case 0x8, 0x9, 0xB, 0xC, 0xD:
-            return emitGroup(op, &asm) ? 1 : nil
+            return emitGroup(words, index: index, pc: pc, &asm, &exits)
 
         case 0x4:
+            if op == 0x4E71 { return 1 } // NOP
+            if (mode >= 2 && op & 0xFF00 == 0x4A00) || (mode >= 2 && op & 0xFF00 == 0x4200) {
+                return emitTestOrClear(words, index: index, pc: pc, &asm, &exits)
+            }
             return emitMiscellaneous(op, &asm) ? 1 : nil
+
+        case 0x0 where mode == 0 && sizeField != 3 && [0x0000, 0x0200, 0x0400, 0x0600, 0x0A00, 0x0C00].contains(op & 0x0F00):
+            return emitImmediate(words, &asm)
 
         default:
             return nil
         }
     }
 
-    /// MOVE/MOVEA with at least one memory operand: (An), (An)+, -(An) or (d16,An). As the
+    /// Whether `mode`/`register` is a source operand `sourceOperand` compiles: the registers,
+    /// (An), (An)+, -(An), (d16,An), (xxx).W, (xxx).L, (d16,PC) and, with `immediate`, #data.
+    private static func compiledSource(mode: Int, register: Int, immediate: Bool = true) -> Bool {
+        mode <= 5 || (mode == 7 && (register <= 2 || (immediate && register == 4)))
+    }
+
+    /// The source operand (mode, register) of `size` bytes, as the interpreter's `operand`
+    /// and `read` take it, into w23: a register's whole value, an immediate, or memory read
+    /// at the address in w21. For (An)+ and -(An) the updated register is left in w24, not yet
+    /// stored. Extension words are taken from `words` at `used`, the first of them at
+    /// `pc + used * 2`. Answers whether memory was read; nil when not compiled.
+    private static func sourceOperand(_ words: [UInt16], _ used: inout Int, mode: Int, register: Int, size: Int,
+                                      index: Int, pc: UInt32, _ asm: inout ARM64Assembler, _ exits: inout [Exit]) -> Bool? {
+        func word() -> UInt16? {
+            guard used < words.count else { return nil }
+            used += 1
+            return words[used - 1]
+        }
+        let step = UInt32(size == 1 && register == 7 ? 2 : size)
+        switch mode {
+        case 0: asm.ldr(23, block, d(register)); return false
+        case 1: asm.ldr(23, block, a(register)); return false
+        case 2: asm.ldr(21, block, a(register))
+        case 3:
+            asm.ldr(24, block, a(register))
+            asm.movReg(21, 24)
+            asm.addImm(24, 24, step)
+        case 4:
+            asm.ldr(24, block, a(register))
+            asm.subImm(24, 24, step)
+            asm.movReg(21, 24)
+        case 5:
+            guard let offset = word() else { return nil }
+            asm.ldr(21, block, a(register))
+            addDisplacement(&asm, 21, offset)
+        default:
+            switch register {
+            case 0:
+                guard let address = word() else { return nil }
+                asm.movImm(21, UInt32(bitPattern: Int32(Int16(bitPattern: address))))
+            case 1:
+                guard let high = word(), let low = word() else { return nil }
+                asm.movImm(21, UInt32(high) << 16 | UInt32(low))
+            case 2:
+                let base = pc &+ UInt32(used * 2)
+                guard let offset = word() else { return nil }
+                asm.movImm(21, base &+ UInt32(bitPattern: Int32(Int16(bitPattern: offset))))
+            case 4:
+                if size == 4 {
+                    guard let high = word(), let low = word() else { return nil }
+                    asm.movImm(23, UInt32(high) << 16 | UInt32(low))
+                } else {
+                    guard let value = word() else { return nil }
+                    asm.movImm(23, UInt32(value) & (size == 1 ? 0xFF : 0xFFFF))
+                }
+                return false
+            default:
+                return nil
+            }
+        }
+        load(&asm, &exits, index: index, pc: pc, size: size)
+        return true
+    }
+
+    /// After an instruction that touched memory: leave the block if a helper asked to stop.
+    private static func stopIfAsked(_ asm: inout ARM64Assembler, _ exits: inout [Exit], index: Int, pc: UInt32, used: Int) {
+        let stop = asm.label()
+        exits.append(Exit(label: stop, count: index + 1, pc: pc &+ UInt32(used * 2)))
+        asm.cbnz(26, stop)
+    }
+
+    /// MOVE/MOVEA with an operand other than a register (see `compiledSource`; destinations
+    /// in memory through (An), (An)+, -(An), (d16,An), (xxx).W and (xxx).L). As the
     /// interpreter does it: the source's address and its update, the read, then the
     /// destination's address (from the updated register) and the write; the address
     /// registers are written once both accesses are done.
@@ -400,52 +479,45 @@ enum MC68040BlockCompiler {
         let op = Int(words[0])
         let sourceMode = (op >> 3) & 7, source = op & 7
         let destinationMode = (op >> 6) & 7, destination = (op >> 9) & 7
-        guard sourceMode <= 5, destinationMode <= 5 else { return nil }
+        guard compiledSource(mode: sourceMode, register: source),
+              destinationMode <= 5 || (destinationMode == 7 && destination <= 1) else { return nil }
         var used = 1
-        func displacement() -> UInt16? {
+        guard let read = sourceOperand(words, &used, mode: sourceMode, register: source, size: size,
+                                       index: index, pc: pc, &asm, &exits) else { return nil }
+        func word() -> UInt16? {
             guard used < words.count else { return nil }
             used += 1
             return words[used - 1]
         }
         func step(_ register: Int) -> UInt32 { UInt32(size == 1 && register == 7 ? 2 : size) }
 
-        // The source: its value in w23.
-        switch sourceMode {
-        case 0: asm.ldr(23, block, d(source))
-        case 1: asm.ldr(23, block, a(source))
-        case 2: asm.ldr(21, block, a(source))
-        case 3:
-            asm.ldr(24, block, a(source))
-            asm.movReg(21, 24)
-            asm.addImm(24, 24, step(source))
-        case 4:
-            asm.ldr(24, block, a(source))
-            asm.subImm(24, 24, step(source))
-            asm.movReg(21, 24)
-        default:
-            guard let offset = displacement() else { return nil }
-            asm.ldr(21, block, a(source))
-            addDisplacement(&asm, 21, offset)
-        }
-        if sourceMode >= 2 { load(&asm, &exits, index: index, pc: pc, size: size) }
-
         // The destination: an address register, a data register or memory at w22.
         if destinationMode >= 2 {
-            let updated = (sourceMode == 3 || sourceMode == 4) && source == destination
-            let base: UInt32 = updated ? 24 : 22
-            if !updated { asm.ldr(22, block, a(destination)) }
-            switch destinationMode {
-            case 2: if base != 22 { asm.movReg(22, base) }
-            case 3:
-                asm.movReg(22, base)
-                asm.addImm(25, base, step(destination))
-            case 4:
-                asm.subImm(25, base, step(destination))
-                asm.movReg(22, 25)
-            default:
-                guard let offset = displacement() else { return nil }
-                if base != 22 { asm.movReg(22, base) }
-                addDisplacement(&asm, 22, offset)
+            if destinationMode == 7 {
+                if destination == 0 {
+                    guard let address = word() else { return nil }
+                    asm.movImm(22, UInt32(bitPattern: Int32(Int16(bitPattern: address))))
+                } else {
+                    guard let high = word(), let low = word() else { return nil }
+                    asm.movImm(22, UInt32(high) << 16 | UInt32(low))
+                }
+            } else {
+                let updated = (sourceMode == 3 || sourceMode == 4) && source == destination
+                let base: UInt32 = updated ? 24 : 22
+                if !updated { asm.ldr(22, block, a(destination)) }
+                switch destinationMode {
+                case 2: if base != 22 { asm.movReg(22, base) }
+                case 3:
+                    asm.movReg(22, base)
+                    asm.addImm(25, base, step(destination))
+                case 4:
+                    asm.subImm(25, base, step(destination))
+                    asm.movReg(22, 25)
+                default:
+                    guard let offset = word() else { return nil }
+                    if base != 22 { asm.movReg(22, base) }
+                    addDisplacement(&asm, 22, offset)
+                }
             }
             store(&asm, &exits, index: index, pc: pc, size: size)
         }
@@ -460,22 +532,127 @@ enum MC68040BlockCompiler {
             testValue(&asm, 23, size: size)
             if destinationMode == 0 { storeData(&asm, 23, destination, size: size) }
         }
-        if sourceMode >= 2 || destinationMode >= 2 {
-            let stop = asm.label()
-            exits.append(Exit(label: stop, count: index + 1, pc: pc &+ UInt32(used * 2)))
-            asm.cbnz(26, stop)
+        if read || destinationMode >= 2 { stopIfAsked(&asm, &exits, index: index, pc: pc, used: used) }
+        return used
+    }
+
+    /// The source of an instruction `<ea>,Dn` (or `<ea>,An`) into w9: a register's value
+    /// straight, anything else through `sourceOperand`, the (An)+/-(An) update stored at once
+    /// (nothing after the read can fault). Answers whether memory was read; nil when not compiled.
+    private static func loadSource(_ words: [UInt16], _ used: inout Int, mode: Int, register: Int, size: Int,
+                                   index: Int, pc: UInt32, _ asm: inout ARM64Assembler, _ exits: inout [Exit]) -> Bool? {
+        if mode <= 1 { asm.ldr(9, block, mode == 0 ? d(register) : a(register)); return false }
+        guard let read = sourceOperand(words, &used, mode: mode, register: register, size: size,
+                                       index: index, pc: pc, &asm, &exits) else { return nil }
+        if mode == 3 || mode == 4 { asm.str(24, block, a(register)) }
+        asm.movReg(9, 23)
+        return read
+    }
+
+    /// TST and CLR of memory, and TST of an immediate. CLR does not read on the 68040.
+    private static func emitTestOrClear(_ words: [UInt16], index: Int, pc: UInt32,
+                                        _ asm: inout ARM64Assembler, _ exits: inout [Exit]) -> Int? {
+        let op = Int(words[0])
+        let mode = (op >> 3) & 7, register = op & 7
+        guard let size = bytes((op >> 6) & 3) else { return nil }
+        var used = 1
+        if op & 0xFF00 == 0x4A00 {
+            guard compiledSource(mode: mode, register: register),
+                  let read = sourceOperand(words, &used, mode: mode, register: register, size: size,
+                                           index: index, pc: pc, &asm, &exits) else { return nil }
+            if mode == 3 || mode == 4 { asm.str(24, block, a(register)) }
+            testValue(&asm, 23, size: size)
+            if read { stopIfAsked(&asm, &exits, index: index, pc: pc, used: used) }
+            return used
+        }
+        // CLR: the address as a source's would be, a store of zero, then the register and CCR.
+        guard mode <= 5 || (mode == 7 && register <= 1) else { return nil }
+        let step = UInt32(size == 1 && register == 7 ? 2 : size)
+        switch mode {
+        case 2: asm.ldr(22, block, a(register))
+        case 3:
+            asm.ldr(22, block, a(register))
+            asm.addImm(24, 22, step)
+        case 4:
+            asm.ldr(24, block, a(register))
+            asm.subImm(24, 24, step)
+            asm.movReg(22, 24)
+        case 5:
+            guard used < words.count else { return nil }
+            used += 1
+            asm.ldr(22, block, a(register))
+            addDisplacement(&asm, 22, words[1])
+        default:
+            if register == 0 {
+                guard words.count > 1 else { return nil }
+                used = 2
+                asm.movImm(22, UInt32(bitPattern: Int32(Int16(bitPattern: words[1]))))
+            } else {
+                guard words.count > 2 else { return nil }
+                used = 3
+                asm.movImm(22, UInt32(words[1]) << 16 | UInt32(words[2]))
+            }
+        }
+        asm.movImm(23, 0)
+        store(&asm, &exits, index: index, pc: pc, size: size)
+        if mode == 3 || mode == 4 { asm.str(24, block, a(register)) }
+        asm.movImm(13, 4)
+        mergeCCR(&asm, 13, mask: 0x0F)
+        stopIfAsked(&asm, &exits, index: index, pc: pc, used: used)
+        return used
+    }
+
+    /// ORI, ANDI, SUBI, ADDI, EORI, CMPI #data,Dn.
+    private static func emitImmediate(_ words: [UInt16], _ asm: inout ARM64Assembler) -> Int? {
+        let op = Int(words[0])
+        guard let size = bytes((op >> 6) & 3) else { return nil }
+        var used = 1
+        let value: UInt32
+        if size == 4 {
+            guard words.count > 2 else { return nil }
+            value = UInt32(words[1]) << 16 | UInt32(words[2])
+            used = 3
+        } else {
+            guard words.count > 1 else { return nil }
+            value = UInt32(words[1]) & (size == 1 ? 0xFF : 0xFFFF)
+            used = 2
+        }
+        let register = op & 7
+        asm.movImm(9, value)
+        switch op & 0x0F00 {
+        case 0x0400: arithmetic(&asm, destination: register, size: size, subtract: true, store: true, extend: true)
+        case 0x0600: arithmetic(&asm, destination: register, size: size, subtract: false, store: true, extend: true)
+        case 0x0C00: arithmetic(&asm, destination: register, size: size, subtract: true, store: false, extend: false)
+        default:
+            asm.ldr(8, block, d(register))
+            switch op & 0x0F00 {
+            case 0x0000: asm.orrReg(16, 8, 9)
+            case 0x0200: asm.andReg(16, 8, 9)
+            default: asm.eorReg(16, 8, 9)
+            }
+            testValue(&asm, 16, size: size)
+            storeData(&asm, 16, register, size: size)
         }
         return used
     }
 
-    /// OR, SUB, SUBA, CMP, CMPA, EOR, AND, EXG, ADD, ADDA on registers.
-    private static func emitGroup(_ op: Int, _ asm: inout ARM64Assembler) -> Bool {
+    /// OR, SUB, SUBA, CMP, CMPA, EOR, AND, EXG, ADD, ADDA: on registers, and `<ea>,Dn`/`<ea>,An`
+    /// with any source `compiledSource` takes.
+    private static func emitGroup(_ words: [UInt16], index: Int, pc: UInt32,
+                                  _ asm: inout ARM64Assembler, _ exits: inout [Exit]) -> Int? {
+        let op = Int(words[0])
         let low = op & 7, mode = (op >> 3) & 7, high = (op >> 9) & 7
         let opmode = (op >> 6) & 7
         let group = op >> 12
-        guard mode <= 1 else { return false }
+        var used = 1
+        var read = false
+        func finish() -> Int {
+            if read { stopIfAsked(&asm, &exits, index: index, pc: pc, used: used) }
+            return used
+        }
+        guard compiledSource(mode: mode, register: low) else { return nil }
 
-        if group == 0xC, opmode >= 5, op & 0xF1F8 == 0xC140 || op & 0xF1F8 == 0xC148 || op & 0xF1F8 == 0xC188 {
+        if group == 0xC, opmode >= 5, mode <= 1, op & 0xF1F8 == 0xC140 || op & 0xF1F8 == 0xC148 || op & 0xF1F8 == 0xC188 {
             // EXG Dx,Dy / Ax,Ay / Dx,Ay
             let first = op & 0xF1F8 == 0xC148 ? a(high) : d(high)
             let second = op & 0xF1F8 == 0xC140 ? d(low) : a(low)
@@ -483,13 +660,14 @@ enum MC68040BlockCompiler {
             asm.ldr(9, block, second)
             asm.str(9, block, first)
             asm.str(8, block, second)
-            return true
+            return 1
         }
 
-        let source = mode == 0 ? d(low) : a(low)
         if opmode == 3 || opmode == 7 { // ADDA, SUBA, CMPA (MULx/DIVx in groups 8 and C)
-            guard group == 0x9 || group == 0xB || group == 0xD else { return false }
-            asm.ldr(9, block, source)
+            guard group == 0x9 || group == 0xB || group == 0xD,
+                  let loaded = loadSource(words, &used, mode: mode, register: low, size: opmode == 3 ? 2 : 4,
+                                          index: index, pc: pc, &asm, &exits) else { return nil }
+            read = loaded
             if opmode == 3 { asm.sxth(9, 9) }
             asm.ldr(8, block, a(high))
             switch group {
@@ -497,21 +675,23 @@ enum MC68040BlockCompiler {
             case 0x9: asm.subReg(8, 8, 9); asm.str(8, block, a(high))
             default: subs(&asm, 31, 8, 9); arithmeticFlags(&asm, subtract: true, extend: false)
             }
-            return true
+            return finish()
         }
 
         let size = 1 << (opmode & 3)
         if opmode >= 4 { // to <ea>: only EOR Dx,Dy has a register destination here
-            guard group == 0xB, mode == 0 else { return false }
+            guard group == 0xB, mode == 0 else { return nil }
             asm.ldr(8, block, d(high))
             asm.ldr(9, block, d(low))
             asm.eorReg(16, 9, 8)
             testValue(&asm, 16, size: size)
             storeData(&asm, 16, low, size: size)
-            return true
+            return 1
         }
-        guard !(mode == 1 && (size == 1 || group == 0x8 || group == 0xC)) else { return false }
-        asm.ldr(9, block, source)
+        guard !(mode == 1 && (size == 1 || group == 0x8 || group == 0xC)),
+              let loaded = loadSource(words, &used, mode: mode, register: low, size: size,
+                                      index: index, pc: pc, &asm, &exits) else { return nil }
+        read = loaded
         switch group {
         case 0xD: arithmetic(&asm, destination: high, size: size, subtract: false, store: true, extend: true)
         case 0x9: arithmetic(&asm, destination: high, size: size, subtract: true, store: true, extend: true)
@@ -522,7 +702,7 @@ enum MC68040BlockCompiler {
             testValue(&asm, 16, size: size)
             storeData(&asm, 16, high, size: size)
         }
-        return true
+        return finish()
     }
 
     /// CLR, NEG, NOT, TST, SWAP, EXT, EXTB on a data register.
