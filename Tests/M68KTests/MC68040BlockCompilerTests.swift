@@ -69,8 +69,12 @@ private func compare(_ program: [UInt16], arena: CodeArena, _ random: inout Rand
     var random = Random(state: 0x6804_0004)
     var failures: [String] = []
     var programs: [[UInt16]] = []
-    for opcode in UInt16(0x6000)...0x6FFF where opcode & 0x0F00 != 0x0100 && opcode & 0xFF != 0xFF {
-        programs.append(opcode & 0xFF == 0 ? [opcode, UInt16(truncatingIfNeeded: -0x0122)] : [opcode])
+    for opcode in UInt16(0x6000)...0x6FFF where opcode & 0x0F00 != 0x0100 {
+        switch opcode & 0xFF {
+        case 0: programs.append([opcode, UInt16(truncatingIfNeeded: -0x0122)])
+        case 0xFF: programs.append([opcode, 0xFFFE, 0x1234])
+        default: programs.append([opcode])
+        }
     }
     for condition in 0..<16 { for register in 0..<8 {
         programs.append([UInt16(0x50C8 | condition << 8 | register), 0xFFF6])
@@ -100,9 +104,9 @@ private func compare(_ program: [UInt16], arena: CodeArena, _ random: inout Rand
 }
 
 @Test func compiledOpcodesCoverTheRegisterInstructions() {
-    // MOVEQ alone is 2,048 opcodes; every family here together (NOP, LEA (An),An and the
-    // 576 immediate LSL/LSR/ASR included) is 6,529.
-    #expect(compiled.count == 6_529)
+    // MOVEQ alone is 2,048 opcodes; every family here together (NOP, LEA (An),An, the 768
+    // immediate LSL/LSR/ASL/ASR, the 256 BTST/BCHG/BCLR/BSET Dn,Dn and TST An included) is 6,993.
+    #expect(compiled.count == 6_993)
     for opcode: UInt16 in [0x7001, 0x2001, 0x3041, 0x5281, 0x5348, 0xD081, 0x9282, 0xB081, 0xB181,
                            0xC081, 0x8081, 0xD1C1, 0x93C8, 0xB1C9, 0xC141, 0xC149, 0xC189,
                            0x4280, 0x4480, 0x4680, 0x4A80, 0x4840, 0x4880, 0x48C0, 0x49C0] {
@@ -117,11 +121,11 @@ private func compare(_ program: [UInt16], arena: CodeArena, _ random: inout Rand
         #expect(MC68040BlockCompiler.length(opcode) == words, "\(String(opcode, radix: 16))")
         #expect(!MC68040BlockCompiler.registerOnly(opcode))
     }
-    // Not compiled: 32-bit branches, ADDX, MUL, DIV, ABCD, CMPM, MOVE to SR, RTE, indexed
+    // Not compiled: CHK, bit operations on memory, ASL of memory, ADDX, MUL, DIV, ABCD, CMPM, MOVE to SR, RTE, indexed
     // operands (also for LEA), MOVE.B to an address register, shifts by a register, memory
     // shifts, ROL/ROXL, ASL, an ALU result to memory, CLR An, ANDI to CCR, immediates to memory.
-    for opcode: UInt16 in [0x60FF, 0x6EFF, 0xD181, 0xC0C1, 0x80C1, 0xC101, 0xB188, 0x46C0, 0x4E73, 0x41F0,
-                           0x2030, 0x203B, 0x1040, 0xE1A8, 0xE1C0, 0xE198, 0xE180, 0xD190, 0x4248, 0x023C, 0x0290, 0x21F0] {
+    for opcode: UInt16 in [0x4180, 0xD181, 0xC0C1, 0x80C1, 0xC101, 0xB188, 0x46C0, 0x4E73, 0x41F0,
+                           0x2030, 0x203B, 0x1040, 0xE1A8, 0xE1C0, 0xE198, 0xE1F8, 0x0808, 0x0810, 0xD190, 0x4248, 0x023C, 0x0290, 0x21F0] {
         #expect(!MC68040BlockCompiler.compiles(opcode), "\(String(opcode, radix: 16))")
     }
 }

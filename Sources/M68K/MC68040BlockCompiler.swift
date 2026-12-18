@@ -332,10 +332,13 @@ enum MC68040BlockCompiler {
 
         case 0x6: // Bcc, BRA; a branch taken leaves the block, one not taken goes on in it
             let condition = (op >> 8) & 15
-            guard op & 0xFF != 0xFF else { return nil } // 32-bit displacement
             var displacement = UInt32(bitPattern: Int32(Int8(truncatingIfNeeded: op)))
             var used = 1
-            if op & 0xFF == 0 {
+            if op & 0xFF == 0xFF {
+                guard words.count > 2 else { return nil }
+                displacement = UInt32(words[1]) << 16 | UInt32(words[2])
+                used = 3
+            } else if op & 0xFF == 0 {
                 guard words.count > 1 else { return nil }
                 displacement = UInt32(bitPattern: Int32(Int16(bitPattern: words[1])))
                 used = 2
@@ -358,10 +361,39 @@ enum MC68040BlockCompiler {
             }
             return used
 
-        case 0xE where sizeField != 3 && op & 0x20 == 0 && ((op >> 3) & 3 == 1 || ((op >> 3) & 3 == 0 && op & 0x100 == 0)):
-            // LSL, LSR, ASR #1-8,Dn
+        case 0xE where sizeField != 3 && op & 0x20 == 0 && (op >> 3) & 3 <= 1:
+            // LSL, LSR, ASL, ASR #1-8,Dn
             emitShift(op, &asm)
             return 1
+
+        case 0x0 where mode == 0 && (op & 0xFF00 == 0x0800 || op & 0xF100 == 0x0100):
+            // BTST, BCHG, BCLR, BSET on Dn, the bit number (mod 32) immediate or in a register
+            var used = 1
+            if op & 0x0100 != 0 {
+                asm.ldr(9, block, d(high))
+                asm.movImm(10, 31)
+                asm.andReg(9, 9, 10)
+                asm.movImm(10, 1)
+                asm.emit(0x1AC9_214A)              // lsl w10, w10, w9
+            } else {
+                guard words.count > 1 else { return nil }
+                used = 2
+                asm.movImm(10, UInt32(1) << UInt32(words[1] & 31))
+            }
+            asm.ldr(8, block, d(low))
+            asm.andReg(11, 8, 10)
+            asm.cmpImm(11, 0)
+            asm.cset(12, ARM64Assembler.eq)
+            asm.lslImm(12, 12, 2)
+            mergeCCR(&asm, 12, mask: 4)
+            switch sizeField {
+            case 1: asm.eorReg(8, 8, 10)
+            case 2: asm.bicReg(8, 8, 10)
+            case 3: asm.orrReg(8, 8, 10)
+            default: return used
+            }
+            asm.str(8, block, d(low))
+            return used
 
         case 0x5 where op & 0xF0F8 == 0x50C8: // DBcc
             guard words.count > 1 else { return nil }
@@ -405,6 +437,33 @@ enum MC68040BlockCompiler {
 
         case 0x4:
             if op == 0x4E71 { return 1 } // NOP
+            if op & 0xFFF8 == 0x4E50 { // LINK.W An,#d: push An (A7: the new A7), An = A7, A7 += d
+                guard words.count > 1 else { return nil }
+                asm.ldr(22, block, a(7))
+                asm.subImm(22, 22, 4)
+                if low == 7 { asm.movReg(23, 22) } else { asm.ldr(23, block, a(low)) }
+                store(&asm, &exits, index: index, pc: pc, size: 4)
+                if low != 7 { asm.str(22, block, a(low)) }
+                asm.movReg(8, 22)
+                addDisplacement(&asm, 8, words[1])
+                asm.str(8, block, a(7))
+                stopIfAsked(&asm, &exits, index: index, pc: pc, used: 2)
+                return 2
+            }
+            if op & 0xFFF8 == 0x4E58 { // UNLK An: A7 = An + 4, An = the long at An
+                asm.ldr(21, block, a(low))
+                load(&asm, &exits, index: index, pc: pc, size: 4)
+                asm.addImm(24, 21, 4)
+                asm.str(24, block, a(7))
+                asm.str(23, block, a(low))
+                stopIfAsked(&asm, &exits, index: index, pc: pc, used: 1)
+                return 1
+            }
+            if op & 0xFF00 == 0x4A00 && mode == 1 && (sizeField == 1 || sizeField == 2) { // TST.W/.L An
+                asm.ldr(8, block, a(low))
+                testValue(&asm, 8, size: 1 << sizeField)
+                return 1
+            }
             if op == 0x4E75 { // RTS
                 asm.ldr(21, block, a(7))
                 load(&asm, &exits, index: index, pc: pc, size: 4)
@@ -542,7 +601,8 @@ enum MC68040BlockCompiler {
         asm.str(22, block, a(7))
     }
 
-    /// LSL, LSR, ASR #count,Dn: C and X the last bit out, V clear, N and Z of the result.
+    /// LSL, LSR, ASL, ASR #count,Dn: C and X the last bit out, N and Z of the result; V clear,
+    /// except for ASL, where it says the sign bit changed at some step of the shift.
     private static func emitShift(_ op: Int, _ asm: inout ARM64Assembler) {
         let register = op & 7, count = UInt32((op >> 9) & 7 == 0 ? 8 : (op >> 9) & 7)
         let size = 1 << ((op >> 6) & 3), bits = UInt32(size * 8)
@@ -555,6 +615,13 @@ enum MC68040BlockCompiler {
             asm.andReg(11, 11, 13)                 // the last bit out
             asm.lslImm(16, 10, count)
             asm.lsrImm(17, 16, 32 - bits)
+            if !logical {
+                // The top count + 1 bits of the value at the top were all the same: no change of sign.
+                asm.emit(0x1300_7C00 | (31 - count) << 16 | 10 << 5 | 15) // asr w15, w10, #(31 - count)
+                asm.addImm(15, 15, 1)
+                asm.cmpImm(15, 1)
+                asm.cset(15, ARM64Assembler.hi)
+            }
         } else {
             if logical {
                 asm.lslImm(10, 8, 32 - bits)
@@ -572,6 +639,7 @@ enum MC68040BlockCompiler {
         asm.orrLsl(12, 12, 14, 2)
         asm.orrReg(12, 12, 11)
         asm.orrLsl(12, 12, 11, 4)
+        if left && !logical { asm.orrLsl(12, 12, 15, 1) }
         mergeCCR(&asm, 12, mask: 0x1F)
         storeData(&asm, 17, register, size: size)
     }

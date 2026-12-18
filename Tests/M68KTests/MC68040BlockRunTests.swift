@@ -308,3 +308,40 @@ func callsAndReturnsMatchTheInterpreter(stack: UInt32) throws {
     if stack == 0x0012_8000 { #expect(blocks.runs > 5) }
 }
 #endif
+
+#if arch(arm64)
+/// LINK and UNLK (A6, and A7 itself) against the interpreter, with the stack in RAM, on a
+/// device and where it bus-errors.
+@Test(arguments: [UInt32(0x0012_8000), 0x00DE_0400, 0x005A_0400])
+func linkAndUnlinkMatchTheInterpreter(stack: UInt32) throws {
+    let blocks = try #require(MC68040BlockCache())
+    // LINK A6,#-8; MOVEQ #1,D0; UNLK A6; LINK A7,#-4; MOVEQ #2,D1; UNLK A7; MOVEQ #3,D2; RTE
+    let words: [UInt16] = [0x4E56, 0xFFF8, 0x7001, 0x4E5E, 0x4E57, 0xFFFC, 0x7202, 0x4E5F, 0x7403, 0x4E73]
+    var plainBus = MirrorBus()
+    for (index, word) in words.enumerated() {
+        plainBus.ram[0x1000 + index * 2] = UInt8(word >> 8)
+        plainBus.ram[0x1000 + index * 2 + 1] = UInt8(word & 0xFF)
+    }
+    var plain = MC68040()
+    plain.stopsOnIllegalInstruction = false
+    plain.stopsOnAddressError = false
+    plain.statusRegister = 0x2700
+    plain.programCounter = 0x1000
+    plain[address: 6] = 0x1234_5678
+    plain.interruptStackPointer = stack
+    var compiled = plain, compiledBus = plainBus
+    for batch in [7, 1, 3] { // the first is the whole block
+        var done = 0, doneCompiled = 0
+        var thrown: String?, thrownCompiled: String?
+        do { try plain.run(memory: &plainBus, instructions: batch, executed: &done) } catch { thrown = "\(error)" }
+        do {
+            try compiled.run(memory: &compiledBus, instructions: batch, executed: &doneCompiled, routines: NoHostRoutines(), blocks: blocks)
+        } catch { thrownCompiled = "\(error)" }
+        #expect(thrown == thrownCompiled && done == doneCompiled)
+        #expect(compiled == plain && compiledBus.written == plainBus.written && compiledBus.log == plainBus.log)
+        plainBus.needsAttention = false
+        compiledBus.needsAttention = false
+    }
+    if stack == 0x0012_8000 { #expect(blocks.instructions == 7) }
+}
+#endif
