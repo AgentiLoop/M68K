@@ -6,6 +6,9 @@
 private let blockLoad: @convention(c) (UnsafeMutableRawPointer, UInt32, UInt32) -> UInt64 = { context, address, info in
     Unmanaged<MC68040BlockCache>.fromOpaque(context)._withUnsafeGuaranteedRef { $0.loader(address, info) }
 }
+private let blockInterpret: @convention(c) (UnsafeMutableRawPointer, UInt32) -> UInt32 = { context, index in
+    Unmanaged<MC68040BlockCache>.fromOpaque(context)._withUnsafeGuaranteedRef { $0.interpreter(index) }
+}
 private let blockStore: @convention(c) (UnsafeMutableRawPointer, UInt32, UInt32, UInt32) -> UInt32 = { context, address, value, info in
     Unmanaged<MC68040BlockCache>.fromOpaque(context)._withUnsafeGuaranteedRef { $0.storer(address, value, info) }
 }
@@ -13,7 +16,7 @@ private let blockStore: @convention(c) (UnsafeMutableRawPointer, UInt32, UInt32,
 
 /// The blocks one processor has compiled. Passed to `MC68040.run(…, blocks:)`, it lets the
 /// run loop execute a run of compiled instructions as host code instead of one at a time.
-/// A block is used only when it is at least two instructions long and fits in what is
+/// A block is used only when it is at least one instruction long and fits in what is
 /// left of the run; its words are read again (as the interpreter would fetch them) and
 /// compared before every use, so code the guest rewrote is compiled again.
 ///
@@ -73,8 +76,13 @@ public final class MC68040BlockCache: @unchecked Sendable {
     /// generalized and read back through a thunk made for every call.
     @exclusivity(unchecked) @usableFromInline var loader: (UInt32, UInt32) -> UInt64 = { _, _ in 1 << 32 }
     @exclusivity(unchecked) @usableFromInline var storer: (UInt32, UInt32, UInt32) -> UInt32 = { _, _, _ in 1 }
+    @exclusivity(unchecked) @usableFromInline var interpreter: (UInt32) -> UInt32 = { _ in 1 }
+    /// While a block runs: the processor it runs for (the interpreter helper works on it).
+    @exclusivity(unchecked) @usableFromInline var processor: UnsafeMutablePointer<MC68040>?
 
-    @usableFromInline var compiledCount = 0, runCount = 0, instructionCount = 0
+    @usableFromInline var compiledCount = 0, runCount = 0, instructionCount = 0, interpretedCount = 0
+    /// Of `instructions`, those a block ran by calling the interpreter (not compiled).
+    public var interpreted: Int { interpretedCount }
     /// Blocks compiled, runs of them and instructions they completed.
     public var compiled: Int { compiledCount }
     public var runs: Int { runCount }
@@ -90,6 +98,7 @@ public final class MC68040BlockCache: @unchecked Sendable {
         words.initialize(repeating: 0, count: (1 << Self.slotBits) * Self.longest)
         registers.setHelper(MC68040BlockCompiler.loadHelper, unsafeBitCast(blockLoad, to: UInt.self))
         registers.setHelper(MC68040BlockCompiler.storeHelper, unsafeBitCast(blockStore, to: UInt.self))
+        registers.setHelper(MC68040BlockCompiler.interpretHelper, unsafeBitCast(blockInterpret, to: UInt.self))
         #else
         return nil
         #endif
@@ -153,6 +162,28 @@ public final class MC68040BlockCache: @unchecked Sendable {
             let ownCode = address < self.codeHigh && address &+ size > self.codeLow
             return bus.pointee.needsAttention || ownCode ? 2 : 0
         }
+        interpreter = { [unowned(unsafe) self] index in
+            // Exactly what the run loop does for an instruction it does not run as a block:
+            // the registers back into the processor, `execute`, the registers out again.
+            let bus = self.bus.unsafelyUnwrapped.assumingMemoryBound(to: Bus.self)
+            let cpu = self.processor.unsafelyUnwrapped
+            bus.pointee.runProgress(self.executedBefore + Int(index))
+            self.registers.store(into: &cpu.pointee)
+            let defers = bus.pointee.defersWriteFaults
+            bus.pointee.defersWriteFaults = false
+            defer { bus.pointee.defersWriteFaults = defers }
+            do {
+                try cpu.pointee.execute(memory: &bus.pointee)
+            } catch {
+                // A store the 68040 holds back: the run loop makes the instruction again.
+                if !(defers && (error as? MC68040TranslationFault)?.isWrite == true) { self.fault = error }
+                return 1
+            }
+            cpu.pointee.instructionException = 0
+            self.registers.load(from: cpu.pointee)
+            self.interpretedCount &+= 1
+            return 0
+        }
         busType = ObjectIdentifier(Base.self)
     }
 
@@ -183,11 +214,13 @@ public final class MC68040BlockCache: @unchecked Sendable {
         codeLow = found.low
         codeHigh = found.high
         registers.load(from: cpu)
-        let done = withUnsafeMutablePointer(to: &memory) { pointer -> Int in
+        let done = withUnsafeMutablePointer(to: &cpu) { processorPointer in withUnsafeMutablePointer(to: &memory) { pointer -> Int in
+            processor = processorPointer
+            defer { processor = nil }
             bus = UnsafeMutableRawPointer(pointer)
             defer { bus = nil }
             return Int(unsafeBitCast(found.entry, to: Entry.self)(registers.base, Unmanaged.passUnretained(self).toOpaque(), UInt32(limit)))
-        }
+        } }
         registers.store(into: &cpu)
         runCount &+= 1
         instructionCount &+= done
@@ -198,7 +231,7 @@ public final class MC68040BlockCache: @unchecked Sendable {
     }
 
     /// The compiled block at `pc` (first word `opcode`), compiled or checked against memory
-    /// as needed, if it is at least two instructions and at most `limit`: its code and the
+    /// as needed, if it is at least one instruction and at most `limit`: its code and the
     /// addresses of its words.
     @inlinable func block<Base: M68KBus>(at pc: UInt32, opcode: UInt16, supervisor: Bool, limit: Int,
                                          memory: inout MC68040TranslatingBus<Base>) -> (entry: UnsafeRawPointer, low: UInt32, high: UInt32)? {
@@ -260,7 +293,7 @@ public final class MC68040BlockCache: @unchecked Sendable {
         slot.pointee.version = version ?? 0
         slot.pointee.versioned = version != nil
         let count = Int(slot.pointee.count)
-        guard count >= 2, count <= limit, let entry = UnsafeRawPointer(bitPattern: slot.pointee.entry) else { return nil }
+        guard count >= 1, count <= limit, let entry = UnsafeRawPointer(bitPattern: slot.pointee.entry) else { return nil }
         return (entry, pc, pc &+ UInt32(slot.pointee.words) * 2)
         #else
         return nil
@@ -275,10 +308,10 @@ public final class MC68040BlockCache: @unchecked Sendable {
         if !found.isEmpty {
             // An instruction whose extension words the compiler does not take (a full-format
             // index word, say) ends the block before it.
-            let (code, count, used) = MC68040BlockCompiler.assemble(found, pc: pc)
+            let (code, count, used) = MC68040BlockCompiler.assemble(found, pc: pc, interpreting: true)
             instructions = count
             found = Array(found.prefix(used))
-            if count >= 2 { entry = UInt(bitPattern: arena.install(code)) }
+            if count >= 1 { entry = UInt(bitPattern: arena.install(code)) }
         }
         if entry != 0 {
             if arena.generation != generation {

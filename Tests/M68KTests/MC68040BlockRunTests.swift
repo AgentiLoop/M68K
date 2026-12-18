@@ -390,3 +390,47 @@ func movemMatchesTheInterpreter(addresses: [UInt32]) throws {
     if stack == 0x0012_8000 && loads == stack { #expect(blocks.instructions == 6) }
 }
 #endif
+
+#if arch(arm64)
+/// A block that reaches an instruction it does not compile runs it through the interpreter
+/// (MC68040BlockCache's helper 2) and ends: exceptions, a change of SR's mode, STOP and the
+/// rest come out as without blocks.
+@Test(arguments: [
+    [UInt16(0x7005), 0x80C1, 0x7203],          // MOVEQ; DIVU.W D1,D0 by zero; MOVEQ
+    [0x7005, 0x46FC, 0x0700, 0x7203],          // MOVEQ; MOVE #$0700,SR (to user mode); MOVEQ
+    [0x7005, 0x4E7A, 0x0801, 0x7203],          // MOVEQ; MOVEC VBR,D0; MOVEQ
+    [0x7005, 0x4E43, 0x7203],                  // MOVEQ; TRAP #3; MOVEQ
+    [0x7005, 0x4E72, 0x2700, 0x7203],          // MOVEQ; STOP #$2700; MOVEQ
+    [0x7005, 0xE9C0, 0x0108, 0x7203],          // MOVEQ; BFEXTU D0{4:8},D0; MOVEQ
+    [0x7005, 0x4AFC, 0x7203],                  // MOVEQ; ILLEGAL; MOVEQ
+])
+func blocksHandUncompiledInstructionsToTheInterpreter(words: [UInt16]) throws {
+    let blocks = try #require(MC68040BlockCache())
+    var plainBus = MirrorBus()
+    plainBus.versioned = true // as NeXTBus: blocks then gather the page ahead
+    for (index, word) in (words + [0x4E71, 0x60FE]).enumerated() {
+        plainBus.ram[0x1000 + index * 2] = UInt8(word >> 8)
+        plainBus.ram[0x1000 + index * 2 + 1] = UInt8(word & 0xFF)
+    }
+    plainBus.ram[0x10] = 0; plainBus.ram[0x11] = 0; plainBus.ram[0x12] = 0x20; plainBus.ram[0x13] = 0 // vector 4
+    var plain = MC68040()
+    plain.stopsOnIllegalInstruction = false
+    plain.statusRegister = 0x2700
+    plain.programCounter = 0x1000
+    plain.interruptStackPointer = 0x0012_8000
+    plain.userStackPointer = 0x0012_4000
+    plain.vectorBaseRegister = 0x0012_0000
+    var compiled = plain, compiledBus = plainBus
+    for batch in [8, 3] {
+        var done = 0, doneCompiled = 0
+        var thrown: String?, thrownCompiled: String?
+        do { try plain.run(memory: &plainBus, instructions: batch, executed: &done) } catch { thrown = "\(error)" }
+        do {
+            try compiled.run(memory: &compiledBus, instructions: batch, executed: &doneCompiled, routines: NoHostRoutines(), blocks: blocks)
+        } catch { thrownCompiled = "\(error)" }
+        #expect(thrown == thrownCompiled && done == doneCompiled)
+        #expect(compiled == plain && compiledBus.written == plainBus.written)
+    }
+    #expect(blocks.interpreted >= 1)
+}
+#endif

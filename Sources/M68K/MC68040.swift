@@ -362,7 +362,7 @@ public struct MC68040: Equatable, Sendable {
                                         continue
                                     }
                                 }
-                                if !storeFaulted, let blocks, fast[Int(opcode)] != 1, MC68040BlockCache.compilable(opcode) {
+                                if !storeFaulted, let blocks, MC68040BlockCache.compilable(opcode) {
                                     let done = blocks.run(&cpu, opcode: opcode, limit: count - executed, executed: executed, memory: &bus)
                                     if let fault = blocks.takeFault() {
                                         // As the faulting instruction would have thrown it.
@@ -371,14 +371,14 @@ public struct MC68040: Equatable, Sendable {
                                         throw fault
                                     }
                                     if done > 0 {
-                                        // Compiled instructions change neither SR's mode nor
-                                        // the translation; a device access ends the run.
+                                        // An instruction a block ran through the interpreter can
+                                        // change SR's mode or the translation, or stop the processor.
                                         executed += done
-                                        if bus.needsAttention {
+                                        if cpu.status & 0x2700 != context || cpu.stopped || bus.needsAttention {
                                             interrupted = true
                                             return
                                         }
-                                        if executed == count { return }
+                                        if executed == count || bus.cache.epoch != epoch { return }
                                         continue
                                     }
                                 }

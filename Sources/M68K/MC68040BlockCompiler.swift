@@ -30,7 +30,7 @@
 enum MC68040BlockCompiler {
     typealias Entry = @convention(c) (UnsafeMutableRawPointer, UnsafeMutableRawPointer?, UInt32) -> UInt32
     static let maxInstructions = 32
-    static let loadHelper = 0, storeHelper = 1
+    static let loadHelper = 0, storeHelper = 1, interpretHelper = 2
 
     /// Host registers: x19 the register block, x20 the context, w21/w22 the source and
     /// destination addresses, w23 the value moved, w24/w25 the updated source and
@@ -70,7 +70,13 @@ enum MC68040BlockCompiler {
     /// Code for the longest run of instructions at the start of `words` (at most
     /// `maxInstructions`) that compiles, the block running at `pc`: the code, how many
     /// instructions and how many words it covers. No code when the first does not compile.
-    static func assemble(_ words: [UInt16], pc: UInt32) -> (code: [UInt32], count: Int, words: Int) {
+    ///
+    /// With `interpreting`, an instruction that does not compile after at least one that does
+    /// is run by calling helper 2 (the interpreter's `execute`, through `MC68040BlockCache`)
+    /// with its PC in the register block; the block then ends at the PC the interpreter left.
+    /// Helper 2 answers 0 when it ran the instruction, nonzero when the block must leave
+    /// before it.
+    static func assemble(_ words: [UInt16], pc: UInt32, interpreting: Bool = false) -> (code: [UInt32], count: Int, words: Int) {
         var asm = ARM64Assembler(block: block)
         var exits: [Exit] = []
         var used = 0, count = 0, address = pc
@@ -83,6 +89,23 @@ enum MC68040BlockCompiler {
             guard let consumed = emit(Array(words[used..<min(used + 12, words.count)]), index: count, pc: address, start: pc, &asm, &exits) else {
                 asm.rollBack(to: point)
                 exits.removeSubrange(exitCount...)
+                if interpreting && count > 0 {
+                    asm.movImm(8, address)
+                    asm.str(8, block, MC68040RegisterBlock.pcOffset)
+                    asm.movX(0, 20)
+                    asm.movImm(1, UInt32(count))
+                    asm.addReg(1, 1, 27)
+                    asm.ldrX(16, block, MC68040RegisterBlock.helperOffset + interpretHelper * 8)
+                    asm.blr(16)
+                    let before = asm.label(), after = asm.label()
+                    exits.append(Exit(label: before, count: count, pc: address))
+                    asm.cbnz(0, before)
+                    asm.ldr(8, block, MC68040RegisterBlock.pcOffset)
+                    exits.append(Exit(label: after, count: count + 1, pc: 0, register: 8))
+                    asm.b(after)
+                    count += 1
+                    used += 1
+                }
                 break
             }
             used += consumed
