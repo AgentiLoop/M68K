@@ -362,12 +362,16 @@ public struct MC68040: Equatable, Sendable {
                                         continue
                                     }
                                 }
-                                if !storeFaulted, let blocks, MC68040BlockCache.compilable[Int(opcode)] {
-                                    let done = blocks.run(&cpu, opcode: opcode, limit: count - executed, memory: &bus)
+                                if !storeFaulted, let blocks, MC68040BlockCache.compilable(opcode) {
+                                    let done = blocks.run(&cpu, opcode: opcode, limit: count - executed, executed: executed, memory: &bus)
                                     if done > 0 {
-                                        // Registers and condition codes only: nothing that
-                                        // ends a run can have happened.
+                                        // Compiled instructions change neither SR's mode nor
+                                        // the translation; a device access ends the run.
                                         executed += done
+                                        if bus.needsAttention {
+                                            interrupted = true
+                                            return
+                                        }
                                         if executed == count { return }
                                         continue
                                     }
@@ -899,7 +903,7 @@ public struct MC68040: Equatable, Sendable {
         let dn = Int((word >> 12) & 7)
         var field: UInt64
         if mode == 0 {
-            let shift = UInt32(offset) & 31
+            let shift = UInt32(bitPattern: offset) & 31
             let value = self[data: register]
             let rotated = shift == 0 ? value : value << shift | value >> (32 - shift)
             field = UInt64(rotated >> UInt32(32 - width)) & fieldMask

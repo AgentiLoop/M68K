@@ -87,3 +87,20 @@ private struct Bit040Bus: M68KBus {
     mutating func writeWord(_ value: UInt16, at address: UInt32) throws { throw Fault.access }
     mutating func writeLong(_ value: UInt32, at address: UInt32) throws { throw Fault.access }
 }
+
+/// A bit field in a data register whose offset comes from a register is taken modulo 32,
+/// a negative offset included (M68000PRM BFEXTU, 4-44): -4 is offset 28.
+@Test func mc68040RegisterBitFieldNegativeDynamicOffset() throws {
+    var bus = TestBus()
+    // BFEXTU D0{D1:8},D2
+    for (index, byte) in [0xE9, 0xC0, 0x28, 0x48].enumerated() { bus.ram[0x1000 + index] = UInt8(byte) }
+    var cpu = MC68040()
+    cpu.programCounter = 0x1000
+    cpu.statusRegister = 0x2700
+    cpu[data: 0] = 0x1234_5678
+    cpu[data: 1] = UInt32(bitPattern: -4)
+    try cpu.step(memory: &bus)
+    // Offset 28, width 8: bits 28-31 then 0-3 of the register, read as a field that wraps.
+    #expect(cpu[data: 2] == 0x81)
+    #expect(cpu.programCounter == 0x1004)
+}
