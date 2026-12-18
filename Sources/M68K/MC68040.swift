@@ -574,16 +574,16 @@ public struct MC68040: Equatable, Sendable {
 
     @usableFromInline typealias Decoder = MC68040Decoding.Decoder
 
-    /// Runs the instruction on this value in place. `previous`, the one copy made per
+    /// Runs the instruction on this value in place. `beforeInstruction`, the one copy made per
     /// instruction, serves the reads of pre-instruction state and restores it on a throw.
     /// `fetched` is the reading of the instruction word when the caller has made it
     /// already, as a value or as the error it threw.
     @inlinable mutating func execute<Bus: M68KBus>(memory: inout Bus, fetched: Result<UInt16, any Error>? = nil) throws {
         guard !stopped else { return }
-        let previous = self
-        do { try previous.executeInstruction(into: &self, memory: &memory, fetched: fetched) }
+        let beforeInstruction = self
+        do { try beforeInstruction.executeInstruction(into: &self, memory: &memory, fetched: fetched) }
         catch {
-            self = previous
+            self = beforeInstruction
             try takeInstructionFault(error, memory: &memory)
         }
     }

@@ -279,8 +279,8 @@ extension MC68040 {
         let general = Int((word >> 12) & 7)
         let store = word & 0x0800 != 0
         let functionCode = store ? destinationFunctionCode : sourceFunctionCode
-        let previous = memory.selectFunctionCode(functionCode)
-        defer { if let previous { _ = memory.selectFunctionCode(previous) } }
+        let savedCode = memory.selectFunctionCode(functionCode)
+        defer { if let savedCode { _ = memory.selectFunctionCode(savedCode) } }
         if store {
             let value = word & 0x8000 != 0 ? self[address: general] : self[data: general]
             try write(value, to: ea, size: size, memory: &memory)

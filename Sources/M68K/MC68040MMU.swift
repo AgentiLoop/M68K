@@ -287,22 +287,22 @@ public struct MC68040TranslatingBus<Base: M68KBus>: M68KBus {
     /// MC68040UM 3.2.5/Table 3-2: alternate spaces bypass both TTRs and tables.
     /// The MC68030 retains its existing privilege-based translation behavior.
     @inlinable public mutating func selectFunctionCode(_ functionCode: UInt32) -> UInt32? {
-        let previous = alternateFunctionCode ?? (supervisor ? 5 : 1)
+        let oldCode = alternateFunctionCode ?? (supervisor ? 5 : 1)
         _ = selectTranslation(supervisor: functionCode & 4 != 0)
         let code = functionCode & 7
         alternateFunctionCode = !extended && (code & 3 == 0 || code & 3 == 3) ? code : nil
-        return previous
+        return oldCode
     }
 
     @inlinable public mutating func selectTranslation(supervisor: Bool) -> Bool? {
-        let previous = self.supervisor
+        let oldPrivilege = self.supervisor
         self.supervisor = supervisor
         // Without the on-chip MMU (MC68020, or TC.E clear) an external MMU on the machine's
         // bus must see the privilege change too, e.g. when an exception frame is stacked.
         if !enabled { _ = base.pointee.selectTranslation(supervisor: supervisor) }
         rootPointer = supervisor ? supervisorRoot : userRoot
         if enabled { slots = cache.slots.advanced(by: supervisor ? MC68040TranslationCache.slotsPerPrivilege : 0) }
-        return previous
+        return oldPrivilege
     }
 
     /// PTEST (MC68040UM 3.5): searches the TTRs and, with TC.E set, the tables of the
