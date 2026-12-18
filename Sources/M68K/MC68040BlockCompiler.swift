@@ -418,6 +418,18 @@ enum MC68040BlockCompiler {
             asm.bind(finished)
             return 2
 
+        case 0x5 where sizeField == 3 && mode == 0: // Scc Dn: the low byte all ones or zero, CCR kept
+            let condition = (op >> 8) & 15
+            switch condition {
+            case 0: asm.movImm(9, 0xFF)
+            case 1: asm.movImm(9, 0)
+            default:
+                loadHostFlags(&asm)
+                asm.emit(0x5A9F_03E9 | (hostCondition(condition) ^ 1) << 12) // csetm w9, cond
+            }
+            storeData(&asm, 9, low, size: 1)
+            return 1
+
         case 0x5 where sizeField != 3 && mode >= 2: // ADDQ, SUBQ to memory
             let quick = UInt32(high == 0 ? 8 : high)
             return emitReadModifyWrite(words, mode: mode, register: low, size: 1 << sizeField,
@@ -507,6 +519,9 @@ enum MC68040BlockCompiler {
 
         case 0x0 where mode == 0 && sizeField != 3 && [0x0000, 0x0200, 0x0400, 0x0600, 0x0A00, 0x0C00].contains(op & 0x0F00):
             return emitImmediate(words, &asm)
+
+        case 0x0 where mode >= 2 && sizeField != 3 && [0x0000, 0x0200, 0x0400, 0x0600, 0x0A00, 0x0C00].contains(op & 0x0F00):
+            return emitImmediateToMemory(words, index: index, pc: pc, &asm, &exits)
 
         default:
             return nil
@@ -693,9 +708,9 @@ enum MC68040BlockCompiler {
     /// puts the source operand in w9 after the read (a helper call does not keep w9).
     private static func emitReadModifyWrite(_ words: [UInt16], mode: Int, register: Int, size: Int, operation: Update,
                                             index: Int, pc: UInt32, _ asm: inout ARM64Assembler, _ exits: inout [Exit],
-                                            source: (inout ARM64Assembler) -> Void) -> Int? {
+                                            first: Int = 1, source: (inout ARM64Assembler) -> Void) -> Int? {
         guard mode >= 2, mode <= 6 || (mode == 7 && register <= 1) else { return nil }
-        var used = 1
+        var used = first
         guard sourceOperand(words, &used, mode: mode, register: register, size: size,
                             index: index, pc: pc, &asm, &exits) != nil else { return nil }
         source(&asm)
@@ -871,6 +886,43 @@ enum MC68040BlockCompiler {
         mergeCCR(&asm, 13, mask: 0x0F)
         stopIfAsked(&asm, &exits, index: index, pc: pc, used: used)
         return used
+    }
+
+    /// ORI, ANDI, SUBI, ADDI, EORI #data,<ea> and CMPI #data,<ea> on memory: the immediate
+    /// words first, then the operand's, as the interpreter reads them.
+    private static func emitImmediateToMemory(_ words: [UInt16], index: Int, pc: UInt32,
+                                              _ asm: inout ARM64Assembler, _ exits: inout [Exit]) -> Int? {
+        let op = Int(words[0])
+        let mode = (op >> 3) & 7, register = op & 7
+        guard let size = bytes((op >> 6) & 3) else { return nil }
+        let value: UInt32, first: Int
+        if size == 4 {
+            guard words.count > 2 else { return nil }
+            value = UInt32(words[1]) << 16 | UInt32(words[2])
+            first = 3
+        } else {
+            guard words.count > 1 else { return nil }
+            value = UInt32(words[1]) & (size == 1 ? 0xFF : 0xFFFF)
+            first = 2
+        }
+        if op & 0x0F00 == 0x0C00 { // CMPI: read and compare, no write
+            guard mode <= 6 || (mode == 7 && register <= 3) else { return nil }
+            var used = first
+            guard sourceOperand(words, &used, mode: mode, register: register, size: size,
+                                index: index, pc: pc, &asm, &exits) != nil else { return nil }
+            if mode == 3 || mode == 4 { asm.str(24, block, a(register)) }
+            let shift = UInt32(32 - size * 8)
+            asm.movImm(9, value)
+            asm.movReg(8, 23)
+            if size < 4 { asm.lslImm(8, 8, shift); asm.lslImm(9, 9, shift) }
+            subs(&asm, 16, 8, 9)
+            arithmeticFlags(&asm, subtract: true, extend: false)
+            stopIfAsked(&asm, &exits, index: index, pc: pc, used: used)
+            return used
+        }
+        let operation: Update = [0x0000: .or, 0x0200: .and, 0x0400: .subtract, 0x0600: .add, 0x0A00: .eor][op & 0x0F00]!
+        return emitReadModifyWrite(words, mode: mode, register: register, size: size, operation: operation,
+                                   index: index, pc: pc, &asm, &exits, first: first) { $0.movImm(9, value) }
     }
 
     /// ORI, ANDI, SUBI, ADDI, EORI, CMPI #data,Dn.

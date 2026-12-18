@@ -105,8 +105,8 @@ private func compare(_ program: [UInt16], arena: CodeArena, _ random: inout Rand
 
 @Test func compiledOpcodesCoverTheRegisterInstructions() {
     // MOVEQ alone is 2,048 opcodes; every family here together (NOP, LEA (An),An, the 768
-    // immediate LSL/LSR/ASL/ASR, the 256 BTST/BCHG/BCLR/BSET Dn,Dn and TST An included) is 6,993.
-    #expect(compiled.count == 6_993)
+    // immediate LSL/LSR/ASL/ASR, the 256 BTST/BCHG/BCLR/BSET Dn,Dn, TST An and the 128 Scc Dn included) is 7,121.
+    #expect(compiled.count == 7_121)
     for opcode: UInt16 in [0x7001, 0x2001, 0x3041, 0x5281, 0x5348, 0xD081, 0x9282, 0xB081, 0xB181,
                            0xC081, 0x8081, 0xD1C1, 0x93C8, 0xB1C9, 0xC141, 0xC149, 0xC189,
                            0x4280, 0x4480, 0x4680, 0x4A80, 0x4840, 0x4880, 0x48C0, 0x49C0] {
@@ -119,15 +119,16 @@ private func compare(_ program: [UInt16], arena: CodeArena, _ random: inout Rand
                                            (0xB0A8, 2), (0xD1D0, 1), (0x4A90, 1), (0x4AB9, 3), (0x4A3C, 2),
                                            (0x4290, 1), (0x42B8, 2), (0x0280, 3), (0x0640, 2), (0x0C01, 2),
                                            (0x2030, 2), (0x203B, 2), (0x41F0, 2), (0x2180, 2), (0x21B0, 3), (0xD0B0, 2),
-                                           (0xD190, 1), (0x52A8, 2), (0x4868, 2), (0x4879, 3), (0x8198, 1), (0xB3A0, 1), (0xC3B0, 2), (0x5339, 3)] {
+                                           (0xD190, 1), (0x52A8, 2), (0x4868, 2), (0x4879, 3), (0x8198, 1), (0xB3A0, 1), (0xC3B0, 2), (0x5339, 3),
+                                           (0x0290, 3), (0x0C79, 4), (0x0A28, 3), (0x06B0, 4), (0x0C3A, 3)] {
         #expect(MC68040BlockCompiler.length(opcode) == words, "\(String(opcode, radix: 16))")
         #expect(!MC68040BlockCompiler.registerOnly(opcode))
     }
     // Not compiled: CHK, bit operations on memory, ADDX, MUL, DIV, ABCD, CMPM, MOVE to SR,
     // RTE, MOVE.B to an address register, shifts by a register, memory shifts, ROL/ROXL, an
-    // ALU result to a PC-relative operand, CLR An, ANDI to CCR, immediates to memory.
+    // ALU result to a PC-relative operand, CLR An, ANDI to CCR or SR, Scc of memory.
     for opcode: UInt16 in [0x4180, 0xD181, 0xC0C1, 0x80C1, 0xC101, 0xB188, 0x46C0, 0x4E73,
-                           0x1040, 0xE1A8, 0xE1C0, 0xE198, 0xE1F8, 0x0808, 0x0810, 0xD1BA, 0x4248, 0x023C, 0x0290] {
+                           0x1040, 0xE1A8, 0xE1C0, 0xE198, 0xE1F8, 0x0808, 0x0810, 0xD1BA, 0x4248, 0x023C, 0x027C, 0x52D0] {
         #expect(!MC68040BlockCompiler.compiles(opcode), "\(String(opcode, radix: 16))")
     }
 }
