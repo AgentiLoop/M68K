@@ -261,10 +261,16 @@ public final class MC68040BlockCache: @unchecked Sendable {
                                    supervisor: Bool, words found: [UInt16], instructions: Int) {
         #if arch(arm64)
         var entry: UInt = 0
+        var instructions = instructions, found = found
         if instructions >= 2 {
+            // An instruction whose extension words the compiler does not take (a full-format
+            // index word, say) ends the block before it.
             let (code, count, used) = MC68040BlockCompiler.assemble(found, pc: pc)
-            precondition(count == instructions && used == found.count)
-            entry = UInt(bitPattern: arena.install(code))
+            instructions = count
+            found = Array(found.prefix(used))
+            if count >= 2 { entry = UInt(bitPattern: arena.install(code)) }
+        }
+        if entry != 0 {
             if arena.generation != generation {
                 // The arena started over: every other block's code is gone.
                 generation = arena.generation

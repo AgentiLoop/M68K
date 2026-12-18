@@ -503,7 +503,26 @@ enum MC68040BlockCompiler {
     /// Whether `mode`/`register` is a source operand `sourceOperand` compiles: the registers,
     /// (An), (An)+, -(An), (d16,An), (xxx).W, (xxx).L, (d16,PC) and, with `immediate`, #data.
     private static func compiledSource(mode: Int, register: Int, immediate: Bool = true) -> Bool {
-        mode <= 5 || (mode == 7 && (register <= 2 || (immediate && register == 4)))
+        mode <= 6 || (mode == 7 && (register <= 3 || (immediate && register == 4)))
+    }
+
+    /// The address of (d8,An,Xn) (`register` = n) or, with `pcBase`, (d8,PC,Xn), brief
+    /// extension word only, into w`target`, as the interpreter's `indexedAddress`; false for
+    /// the 68020 full format (left to the interpreter) or a missing word. Uses w9.
+    private static func indexedAddress(_ words: [UInt16], _ used: inout Int, register: Int?, pcBase: UInt32 = 0,
+                                       into target: UInt32, _ asm: inout ARM64Assembler) -> Bool {
+        guard used < words.count, words[used] & 0x0100 == 0 else { return false }
+        let word = Int(words[used])
+        used += 1
+        let index = (word >> 12) & 7
+        asm.ldr(9, block, word & 0x8000 == 0 ? d(index) : a(index))
+        if word & 0x0800 == 0 { asm.sxth(9, 9) }
+        let scale = UInt32((word >> 9) & 3)
+        if scale > 0 { asm.lslImm(9, 9, scale) }
+        if let register { asm.ldr(target, block, a(register)) } else { asm.movImm(target, pcBase) }
+        asm.addReg(target, target, 9)
+        addDisplacement(&asm, target, UInt16(bitPattern: Int16(Int8(truncatingIfNeeded: word))))
+        return true
     }
 
     /// The source operand (mode, register) of `size` bytes, as the interpreter's `operand`
@@ -535,8 +554,12 @@ enum MC68040BlockCompiler {
             guard let offset = word() else { return nil }
             asm.ldr(21, block, a(register))
             addDisplacement(&asm, 21, offset)
+        case 6:
+            guard indexedAddress(words, &used, register: register, into: 21, &asm) else { return nil }
         default:
             switch register {
+            case 3:
+                guard indexedAddress(words, &used, register: nil, pcBase: pc &+ UInt32(used * 2), into: 21, &asm) else { return nil }
             case 0:
                 guard let address = word() else { return nil }
                 asm.movImm(21, UInt32(bitPattern: Int32(Int16(bitPattern: address))))
@@ -587,6 +610,10 @@ enum MC68040BlockCompiler {
             guard words.count > 2 else { return false }
             used = 3
             asm.movImm(target, UInt32(words[1]) << 16 | UInt32(words[2]))
+        case (6, _):
+            return indexedAddress(words, &used, register: register, into: target, &asm)
+        case (7, 3):
+            return indexedAddress(words, &used, register: nil, pcBase: pc &+ 2, into: target, &asm)
         default:
             return false
         }
@@ -662,7 +689,8 @@ enum MC68040BlockCompiler {
         let sourceMode = (op >> 3) & 7, source = op & 7
         let destinationMode = (op >> 6) & 7, destination = (op >> 9) & 7
         guard compiledSource(mode: sourceMode, register: source),
-              destinationMode <= 5 || (destinationMode == 7 && destination <= 1) else { return nil }
+              destinationMode <= 5 || (destinationMode == 7 && destination <= 1)
+                || (destinationMode == 6 && sourceMode != 3 && sourceMode != 4) else { return nil }
         var used = 1
         guard let read = sourceOperand(words, &used, mode: sourceMode, register: source, size: size,
                                        index: index, pc: pc, &asm, &exits) else { return nil }
@@ -675,7 +703,9 @@ enum MC68040BlockCompiler {
 
         // The destination: an address register, a data register or memory at w22.
         if destinationMode >= 2 {
-            if destinationMode == 7 {
+            if destinationMode == 6 {
+                guard indexedAddress(words, &used, register: destination, into: 22, &asm) else { return nil }
+            } else if destinationMode == 7 {
                 if destination == 0 {
                     guard let address = word() else { return nil }
                     asm.movImm(22, UInt32(bitPattern: Int32(Int16(bitPattern: address))))
