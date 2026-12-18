@@ -418,6 +418,12 @@ enum MC68040BlockCompiler {
             asm.bind(finished)
             return 2
 
+        case 0x5 where sizeField != 3 && mode >= 2: // ADDQ, SUBQ to memory
+            let quick = UInt32(high == 0 ? 8 : high)
+            return emitReadModifyWrite(words, mode: mode, register: low, size: 1 << sizeField,
+                                       operation: op & 0x100 != 0 ? .subtract : .add,
+                                       index: index, pc: pc, &asm, &exits) { $0.movImm(9, quick) }
+
         case 0x5 where sizeField != 3 && mode <= 1: // ADDQ, SUBQ to Dn or An
             let quick = UInt32(high == 0 ? 8 : high)
             let subtract = op & 0x100 != 0
@@ -437,6 +443,13 @@ enum MC68040BlockCompiler {
 
         case 0x4:
             if op == 0x4E71 { return 1 } // NOP
+            if op & 0xFFC0 == 0x4840 && mode >= 2 { // PEA: the address, then the push
+                var used = 1
+                guard controlAddress(words, &used, mode: mode, register: low, pc: pc, into: 23, &asm) else { return nil }
+                push(&asm, &exits, index: index, pc: pc)
+                stopIfAsked(&asm, &exits, index: index, pc: pc, used: used)
+                return used
+            }
             if op & 0xFFF8 == 0x4E50 { // LINK.W An,#d: push An (A7: the new A7), An = A7, A7 += d
                 guard words.count > 1 else { return nil }
                 asm.ldr(22, block, a(7))
@@ -671,6 +684,52 @@ enum MC68040BlockCompiler {
         storeData(&asm, 17, register, size: size)
     }
 
+    private enum Update { case add, subtract, and, or, eor }
+
+    /// `<ea> = <ea> op source`, the operand in memory ((An), (An)+, -(An), (d16,An),
+    /// (d8,An,Xn), (xxx).W, (xxx).L): as the interpreter does it, the address and its update,
+    /// the read, the result, the write; then the address register and the condition codes
+    /// (worked out before the write, kept in w25, set only once the write is done). `source`
+    /// puts the source operand in w9 after the read (a helper call does not keep w9).
+    private static func emitReadModifyWrite(_ words: [UInt16], mode: Int, register: Int, size: Int, operation: Update,
+                                            index: Int, pc: UInt32, _ asm: inout ARM64Assembler, _ exits: inout [Exit],
+                                            source: (inout ARM64Assembler) -> Void) -> Int? {
+        guard mode >= 2, mode <= 6 || (mode == 7 && register <= 1) else { return nil }
+        var used = 1
+        guard sourceOperand(words, &used, mode: mode, register: register, size: size,
+                            index: index, pc: pc, &asm, &exits) != nil else { return nil }
+        source(&asm)
+        let shift = UInt32(32 - size * 8)
+        asm.movReg(8, 23)
+        if size < 4 { asm.lslImm(8, 8, shift); asm.lslImm(9, 9, shift) }
+        switch operation {
+        case .add: adds(&asm, 16, 8, 9)
+        case .subtract: subs(&asm, 16, 8, 9)
+        case .and: asm.andReg(16, 8, 9); tst(&asm, 16)
+        case .or: asm.orrReg(16, 8, 9); tst(&asm, 16)
+        case .eor: asm.eorReg(16, 8, 9); tst(&asm, 16)
+        }
+        let arithmetic = operation == .add || operation == .subtract
+        asm.cset(10, ARM64Assembler.mi)
+        asm.cset(11, ARM64Assembler.eq)
+        asm.lslImm(25, 10, 3)
+        asm.orrLsl(25, 25, 11, 2)
+        if arithmetic {
+            asm.cset(12, ARM64Assembler.vs)
+            asm.cset(14, operation == .subtract ? ARM64Assembler.cc : ARM64Assembler.cs)
+            asm.orrLsl(25, 25, 12, 1)
+            asm.orrReg(25, 25, 14)
+            asm.orrLsl(25, 25, 14, 4)
+        }
+        if size < 4 { asm.lsrImm(23, 16, shift) } else { asm.movReg(23, 16) }
+        asm.movReg(22, 21)
+        store(&asm, &exits, index: index, pc: pc, size: size)
+        if mode == 3 || mode == 4 { asm.str(24, block, a(register)) }
+        mergeCCR(&asm, 25, mask: arithmetic ? 0x1F : 0x0F)
+        stopIfAsked(&asm, &exits, index: index, pc: pc, used: used)
+        return used
+    }
+
     /// After an instruction that touched memory: leave the block if a helper asked to stop.
     private static func stopIfAsked(_ asm: inout ARM64Assembler, _ exits: inout [Exit], index: Int, pc: UInt32, used: Int) {
         let stop = asm.label()
@@ -891,6 +950,11 @@ enum MC68040BlockCompiler {
         }
 
         let size = 1 << (opmode & 3)
+        if opmode >= 4 && mode >= 2 { // OR, SUB, EOR, AND, ADD Dn,<ea>
+            let operation: Update = [0x8: .or, 0x9: .subtract, 0xB: .eor, 0xC: .and, 0xD: .add][group]!
+            return emitReadModifyWrite(words, mode: mode, register: low, size: size, operation: operation,
+                                       index: index, pc: pc, &asm, &exits) { $0.ldr(9, block, d(high)) }
+        }
         if opmode >= 4 { // to <ea>: only EOR Dx,Dy has a register destination here
             guard group == 0xB, mode == 0 else { return nil }
             asm.ldr(8, block, d(high))

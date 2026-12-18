@@ -103,14 +103,15 @@ private struct VersionedBus: M68KBus {
 /// A compiled block whose first instruction stores into a write-protected page leaves it to
 /// the interpreter, which holds the store back (MC68040UM 8.4.6.5) and takes the access
 /// error, as without compiled code.
-@Test func mc68040CompiledStoreToAProtectedPageIsLeftToTheInterpreter() throws {
+@Test(arguments: [[UInt8(0x20), 0x80], [0x52, 0x90]]) // MOVE.L D0,(A0); ADDQ.L #1,(A0)
+func mc68040CompiledStoreToAProtectedPageIsLeftToTheInterpreter(first: [UInt8]) throws {
     let blocks = try #require(MC68040BlockCache())
     var bus = mmuBus()
     put32(&bus, 0x0000_0001, 0x10400)          // identity page 0 (vectors)
     put32(&bus, 0x0000_4001, 0x10400 + 4 * 4)  // and page 4 (the supervisor stack)
     put32(&bus, 0x0000_8000, 0x08)
-    // At logical $1004 (physical $5004): MOVE.L D0,(A0); MOVEQ #1,D1; MOVEQ #2,D2; RTE
-    for (index, byte) in [0x20, 0x80, 0x72, 0x01, 0x74, 0x02, 0x4E, 0x73].enumerated() { bus.ram[0x5004 + index] = UInt8(byte) }
+    // At logical $1004 (physical $5004): the store; MOVEQ #1,D1; MOVEQ #2,D2; RTE
+    for (index, byte) in (first + [0x72, 0x01, 0x74, 0x02, 0x4E, 0x73]).enumerated() { bus.ram[0x5004 + index] = UInt8(byte) }
     // Two processors, not copies of one: a copy shares the original's translation cache.
     func processor() -> MC68040 {
         var cpu = MC68040()
