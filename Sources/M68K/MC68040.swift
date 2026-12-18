@@ -305,6 +305,14 @@ public struct MC68040: Equatable, Sendable {
     /// `routines` first (see `M68KHostRoutines` for what a routine must keep to).
     @inlinable public mutating func run<Bus: M68KBus, Routines: M68KHostRoutines>(memory: inout Bus, instructions count: Int,
                                                                                  executed: inout Int, routines: Routines) throws {
+        try run(memory: &memory, instructions: count, executed: &executed, routines: routines, blocks: nil)
+    }
+
+    /// `run(memory:instructions:executed:routines:)`, running the register-only runs of
+    /// instructions that `blocks` has compiled as host code (see `MC68040BlockCache`).
+    @inlinable public mutating func run<Bus: M68KBus, Routines: M68KHostRoutines>(memory: inout Bus, instructions count: Int,
+                                                                                 executed: inout Int, routines: Routines,
+                                                                                 blocks: MC68040BlockCache?) throws {
         executed = 0
         while executed < count {
             if stopped && !tracePending {
@@ -351,6 +359,16 @@ public struct MC68040: Equatable, Sendable {
                                             return
                                         }
                                         if executed >= count || bus.cache.epoch != epoch { return }
+                                        continue
+                                    }
+                                }
+                                if !storeFaulted, let blocks, MC68040BlockCache.compilable[Int(opcode)] {
+                                    let done = blocks.run(&cpu, opcode: opcode, limit: count - executed, memory: &bus)
+                                    if done > 0 {
+                                        // Registers and condition codes only: nothing that
+                                        // ends a run can have happened.
+                                        executed += done
+                                        if executed == count { return }
                                         continue
                                     }
                                 }
