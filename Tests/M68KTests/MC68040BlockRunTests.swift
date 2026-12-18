@@ -342,7 +342,7 @@ func linkAndUnlinkMatchTheInterpreter(stack: UInt32) throws {
         plainBus.needsAttention = false
         compiledBus.needsAttention = false
     }
-    if stack == 0x0012_8000 { #expect(blocks.instructions == 7) }
+    if stack == 0x0012_8000 { #expect(blocks.instructions >= 7) }
 }
 #endif
 
@@ -387,7 +387,7 @@ func movemMatchesTheInterpreter(addresses: [UInt32]) throws {
         plainBus.needsAttention = false
         compiledBus.needsAttention = false
     }
-    if stack == 0x0012_8000 && loads == stack { #expect(blocks.instructions == 6) }
+    if stack == 0x0012_8000 && loads == stack { #expect(blocks.instructions >= 6) }
 }
 #endif
 

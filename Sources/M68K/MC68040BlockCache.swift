@@ -19,9 +19,9 @@ private let blockStore: @convention(c) (UnsafeMutableRawPointer, UInt32, UInt32,
 
 /// The blocks one processor has compiled. Passed to `MC68040.run(…, blocks:)`, it lets the
 /// run loop execute a run of compiled instructions as host code instead of one at a time.
-/// A block is used only when it is at least one instruction long and fits in what is
-/// left of the run; its words are read again (as the interpreter would fetch them) and
-/// compared before every use, so code the guest rewrote is compiled again.
+/// A block stops where the run's limit falls (it is given the limit). Its words are checked
+/// against memory before every use (by page version, or read again as the interpreter would
+/// fetch them), so code the guest rewrote is compiled again.
 ///
 /// Compiled code reads and writes memory through the run's own bus (translation included),
 /// telling the bus before each access how many of the run's instructions are done, as the
@@ -323,7 +323,7 @@ public final class MC68040BlockCache: @unchecked Sendable {
         slot.pointee.version = version ?? 0
         slot.pointee.versioned = version != nil
         let count = Int(slot.pointee.count)
-        guard count >= 1, count <= limit, let entry = UnsafeRawPointer(bitPattern: slot.pointee.entry) else { return nil }
+        guard count >= 1, limit >= 1, let entry = UnsafeRawPointer(bitPattern: slot.pointee.entry) else { return nil }
         return (entry, pc, pc &+ UInt32(slot.pointee.words) * 2)
         #else
         return nil

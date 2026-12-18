@@ -84,6 +84,13 @@ enum MC68040BlockCompiler {
         let top = asm.label()
         asm.bind(top)
         while count < maxInstructions && used < words.count {
+            // The run's limit: instructions done (w27 for earlier passes, plus `count`) must be
+            // below it (w28) for this one to run; otherwise the block leaves before it.
+            let full = asm.label()
+            exits.append(Exit(label: full, count: count, pc: address))
+            asm.addImm(9, 27, UInt32(count))
+            asm.cmpReg(9, 28)
+            asm.bCond(ARM64Assembler.cs, full)
             // Emitted in place; an instruction that does not compile is taken back out.
             let point = asm.checkpoint, exitCount = exits.count
             let first = words[used]
@@ -115,25 +122,18 @@ enum MC68040BlockCompiler {
             if endsBlock(first) { break }
         }
         guard count > 0 else { return ([], 0, 0) }
-        // w27: instructions done in the passes before this one; w28: the most there may be
-        // before a pass starts (the run's limit less a whole pass).
+        // w27: instructions done in the passes before this one; w28: the run's limit.
         let loops = exits.contains { $0.loop }
-        let leave = asm.label(), full = asm.label()
+        let leave = asm.label()
         leaveBlock(&asm, count: count, pc: address, leave, loops: loops)
         for exit in exits {
             asm.bind(exit.label)
             if exit.loop {
                 asm.addImm(27, 27, UInt32(exit.count))
-                asm.cmpReg(27, 28)
-                asm.bCond(ARM64Assembler.gt, full)
                 asm.b(top)
             } else {
                 leaveBlock(&asm, count: exit.count, pc: exit.pc, leave, loops: loops, register: exit.register)
             }
-        }
-        if loops {
-            asm.bind(full)
-            leaveBlock(&asm, count: 0, pc: pc, leave, loops: true)
         }
         asm.bind(leave)
         var entry = ARM64Assembler(block: block)
@@ -150,7 +150,7 @@ enum MC68040BlockCompiler {
         entry.movX(20, 1)
         entry.movImm(26, 0)
         entry.movImm(27, 0)
-        entry.subImm(28, 2, UInt32(count))
+        entry.movReg(28, 2)
         asm.emit(0xA945_73FB)                  // ldp x27, x28, [sp, #80]
         asm.emit(0xA944_6BF9)                  // ldp x25, x26, [sp, #64]
         asm.emit(0xA943_63F7)                  // ldp x23, x24, [sp, #48]
