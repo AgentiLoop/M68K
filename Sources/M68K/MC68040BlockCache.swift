@@ -49,7 +49,7 @@ public final class MC68040BlockCache: @unchecked Sendable {
     }
 
     /// A compiled block: the register block and the cache in, instructions done out.
-    @usableFromInline typealias Entry = @convention(c) (UnsafeMutableRawPointer, UnsafeMutableRawPointer?) -> UInt32
+    @usableFromInline typealias Entry = @convention(c) (UnsafeMutableRawPointer, UnsafeMutableRawPointer?, UInt32) -> UInt32
     @usableFromInline static let slotBits = 16
     @usableFromInline static let longest = 32
     @usableFromInline let slots: UnsafeMutablePointer<Slot>
@@ -229,7 +229,7 @@ public final class MC68040BlockCache: @unchecked Sendable {
         let done = withUnsafeMutablePointer(to: &memory) { pointer -> Int in
             bus = UnsafeMutableRawPointer(pointer)
             defer { bus = nil }
-            return Int(unsafeBitCast(entry, to: Entry.self)(registers.base, Unmanaged.passUnretained(self).toOpaque()))
+            return Int(unsafeBitCast(entry, to: Entry.self)(registers.base, Unmanaged.passUnretained(self).toOpaque(), UInt32(limit)))
         }
         registers.store(into: &cpu)
         runCount &+= 1

@@ -52,7 +52,7 @@ private func compare(_ program: [UInt16], arena: CodeArena, _ random: inout Rand
     block.load(from: expected)
     var actual = expected
     for _ in program { try expected.step(memory: &bus) }
-    guard entry(block.base, nil) == UInt32(count) else { return "wrong count" }
+    guard entry(block.base, nil, UInt32(count)) == UInt32(count) else { return "wrong count" }
     block.store(into: &actual)
     if actual == expected { return nil }
     let d = (0..<8).filter { actual[data: $0] != expected[data: $0] }.map { "D\($0)" }
@@ -87,7 +87,7 @@ private func compare(_ program: [UInt16], arena: CodeArena, _ random: inout Rand
             block.load(from: expected)
             var actual = expected
             try expected.step(memory: &bus)
-            let done = entry(block.base, nil)
+            let done = entry(block.base, nil, 1)
             block.store(into: &actual)
             if done != 1 || actual != expected {
                 failures.append("\(words.map { String($0, radix: 16) }) PC \(String(expected.programCounter, radix: 16)) vs \(String(actual.programCounter, radix: 16))")

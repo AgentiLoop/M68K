@@ -28,7 +28,7 @@
 /// The compiled function takes the register block's and the context's addresses and
 /// returns the number of instructions done; the PC in the block is left at the next one.
 enum MC68040BlockCompiler {
-    typealias Entry = @convention(c) (UnsafeMutableRawPointer, UnsafeMutableRawPointer?) -> UInt32
+    typealias Entry = @convention(c) (UnsafeMutableRawPointer, UnsafeMutableRawPointer?, UInt32) -> UInt32
     static let maxInstructions = 32
     static let loadHelper = 0, storeHelper = 1
 
@@ -40,14 +40,17 @@ enum MC68040BlockCompiler {
     private static func d(_ register: Int) -> Int { MC68040RegisterBlock.dataOffset + register * 4 }
     private static func a(_ register: Int) -> Int { MC68040RegisterBlock.addressOffset + register * 4 }
 
-    private struct Exit { let label: Int; let count: Int; let pc: UInt32 }
+    /// A way out of the block: `count` instructions done in this pass, the PC to leave at.
+    /// A loop exit is a branch taken to the block's own start: the block goes round again
+    /// when the run has room for another whole pass.
+    private struct Exit { let label: Int; let count: Int; let pc: UInt32; var loop = false }
 
     /// Words (opcode and extension words) of the instruction that starts with `opcode`, or 0
     /// when it is not compiled.
     static func length(_ opcode: UInt16) -> Int {
         var scratch = ARM64Assembler(block: block)
         var exits: [Exit] = []
-        return emit([opcode, 0, 0], index: 0, pc: 0, &scratch, &exits) ?? 0
+        return emit([opcode, 0, 0], index: 0, pc: 0, start: 1, &scratch, &exits) ?? 0
     }
 
     static func compiles(_ opcode: UInt16) -> Bool { length(opcode) > 0 }
@@ -57,7 +60,7 @@ enum MC68040BlockCompiler {
         guard !isBranch(opcode) else { return false }
         var scratch = ARM64Assembler(block: block)
         var exits: [Exit] = []
-        return emit([opcode], index: 0, pc: 0, &scratch, &exits) == 1 && !scratch.callsHelper
+        return emit([opcode], index: 0, pc: 0, start: 1, &scratch, &exits) == 1 && !scratch.callsHelper
     }
 
     /// Code for the longest run of instructions at the start of `words` (at most
@@ -67,10 +70,12 @@ enum MC68040BlockCompiler {
         var asm = ARM64Assembler(block: block)
         var exits: [Exit] = []
         var used = 0, count = 0, address = pc
+        let top = asm.label()
+        asm.bind(top)
         while count < maxInstructions && used < words.count {
             var trial = asm, trialExits = exits
             let first = words[used]
-            guard let consumed = emit(Array(words[used...]), index: count, pc: address, &trial, &trialExits) else { break }
+            guard let consumed = emit(Array(words[used...]), index: count, pc: address, start: pc, &trial, &trialExits) else { break }
             asm = trial
             exits = trialExits
             used += consumed
@@ -79,28 +84,46 @@ enum MC68040BlockCompiler {
             if endsBlock(first) { break }
         }
         guard count > 0 else { return ([], 0, 0) }
-        let leave = asm.label()
-        leaveBlock(&asm, count: count, pc: address, leave)
+        // w27: instructions done in the passes before this one; w28: the most there may be
+        // before a pass starts (the run's limit less a whole pass).
+        let loops = exits.contains { $0.loop }
+        let leave = asm.label(), full = asm.label()
+        leaveBlock(&asm, count: count, pc: address, leave, loops: loops)
         for exit in exits {
             asm.bind(exit.label)
-            leaveBlock(&asm, count: exit.count, pc: exit.pc, leave)
+            if exit.loop {
+                asm.addImm(27, 27, UInt32(exit.count))
+                asm.cmpReg(27, 28)
+                asm.bCond(ARM64Assembler.gt, full)
+                asm.b(top)
+            } else {
+                leaveBlock(&asm, count: exit.count, pc: exit.pc, leave, loops: loops)
+            }
+        }
+        if loops {
+            asm.bind(full)
+            leaveBlock(&asm, count: 0, pc: pc, leave, loops: true)
         }
         asm.bind(leave)
         var entry = ARM64Assembler(block: block)
-        if asm.callsHelper {
-            entry.emit(0xA9BB_7BFD)                // stp x29, x30, [sp, #-80]!
+        if asm.callsHelper || loops {
+            entry.emit(0xA9BA_7BFD)                // stp x29, x30, [sp, #-96]!
             entry.emit(0xA901_53F3)                // stp x19, x20, [sp, #16]
             entry.emit(0xA902_5BF5)                // stp x21, x22, [sp, #32]
             entry.emit(0xA903_63F7)                // stp x23, x24, [sp, #48]
             entry.emit(0xA904_6BF9)                // stp x25, x26, [sp, #64]
+            entry.emit(0xA905_73FB)                // stp x27, x28, [sp, #80]
             entry.movX(19, 0)
             entry.movX(20, 1)
             entry.movImm(26, 0)
+            entry.movImm(27, 0)
+            entry.subImm(28, 2, UInt32(count))
+            asm.emit(0xA945_73FB)                  // ldp x27, x28, [sp, #80]
             asm.emit(0xA944_6BF9)                  // ldp x25, x26, [sp, #64]
             asm.emit(0xA943_63F7)                  // ldp x23, x24, [sp, #48]
             asm.emit(0xA942_5BF5)                  // ldp x21, x22, [sp, #32]
             asm.emit(0xA941_53F3)                  // ldp x19, x20, [sp, #16]
-            asm.emit(0xA8C5_7BFD)                  // ldp x29, x30, [sp], #80
+            asm.emit(0xA8C6_7BFD)                  // ldp x29, x30, [sp], #96
         } else {
             // A leaf: x7 keeps the caller's x19.
             entry.movX(7, 19)
@@ -112,11 +135,13 @@ enum MC68040BlockCompiler {
         return (entry.code + asm.code, count, used)
     }
 
-    /// Set the PC, report `count` instructions done and return.
-    private static func leaveBlock(_ asm: inout ARM64Assembler, count: Int, pc: UInt32, _ leave: Int) {
+    /// Set the PC, report `count` instructions of this pass (and those of earlier passes,
+    /// in a block that loops) done and return.
+    private static func leaveBlock(_ asm: inout ARM64Assembler, count: Int, pc: UInt32, _ leave: Int, loops: Bool) {
         asm.movImm(8, pc)
         asm.str(8, block, MC68040RegisterBlock.pcOffset)
         asm.movImm(0, UInt32(count))
+        if loops { asm.addReg(0, 0, 27) }
         asm.b(leave)
     }
 
@@ -234,6 +259,7 @@ enum MC68040BlockCompiler {
         asm.movX(0, 20)
         asm.movReg(1, 21)
         asm.movImm(2, UInt32(size) | UInt32(index) << 8)
+        asm.emit(0x0B1B_2042)                      // add w2, w2, w27, lsl #8
         asm.ldrX(16, block, MC68040RegisterBlock.helperOffset + loadHelper * 8)
         asm.blr(16)
         let fault = asm.label()
@@ -250,6 +276,7 @@ enum MC68040BlockCompiler {
         asm.movReg(1, 22)
         asm.movReg(2, 23)
         asm.movImm(3, UInt32(size) | UInt32(index) << 8)
+        asm.emit(0x0B1B_2063)                      // add w3, w3, w27, lsl #8
         asm.ldrX(16, block, MC68040RegisterBlock.helperOffset + storeHelper * 8)
         asm.blr(16)
         let fault = asm.label()
@@ -265,7 +292,7 @@ enum MC68040BlockCompiler {
     /// Code for the instruction at the start of `words` (instruction `index` of the block, at
     /// `pc`): the number of words it took, or nil (with possibly partial code) when it is
     /// not compiled.
-    private static func emit(_ words: [UInt16], index: Int, pc: UInt32, _ asm: inout ARM64Assembler,
+    private static func emit(_ words: [UInt16], index: Int, pc: UInt32, start: UInt32, _ asm: inout ARM64Assembler,
                              _ exits: inout [Exit]) -> Int? {
         let op = Int(words[0])
         let low = op & 7, mode = (op >> 3) & 7, high = (op >> 9) & 7
@@ -306,7 +333,8 @@ enum MC68040BlockCompiler {
                 used = 2
             }
             let taken = asm.label()
-            exits.append(Exit(label: taken, count: index + 1, pc: pc &+ 2 &+ displacement))
+            let target = pc &+ 2 &+ displacement
+            exits.append(Exit(label: taken, count: index + 1, pc: target, loop: target == start))
             if condition == 0 {
                 asm.b(taken)
             } else {
@@ -333,7 +361,7 @@ enum MC68040BlockCompiler {
             asm.movImm(11, 0xFFFF_0000)
             asm.cmpReg(10, 11)
             let taken = asm.label()
-            exits.append(Exit(label: taken, count: index + 1, pc: target))
+            exits.append(Exit(label: taken, count: index + 1, pc: target, loop: target == start))
             asm.bCond(ARM64Assembler.ne, taken)
             asm.bind(finished)
             return 2

@@ -217,3 +217,39 @@ private func start(_ words: [UInt16], _ random: inout Random) -> (MC68040, Mirro
     #expect(blocks.compiled == 2 && blocks.runs == 2 && blocks.instructions == 3)
 }
 #endif
+
+#if arch(arm64)
+/// A loop whose branch goes back to the block's own start stays in compiled code, pass after
+/// pass, and stops where the run's limit falls, as the interpreter would; one that touches
+/// a device leaves after each pass.
+@Test(arguments: [false, true])
+func aLoopBackToTheBlockStartStaysCompiled(device: Bool) throws {
+    let blocks = try #require(MC68040BlockCache())
+    // loop: ADDQ.L #1,D0; MOVE.L D0,(A0); SUBQ.L #1,D1; BNE.S loop; NOP
+    let words: [UInt16] = [0x5280, 0x2080, 0x5381, 0x66F8, 0x4E71, 0x60FE]
+    var plainBus = MirrorBus()
+    for (index, word) in words.enumerated() {
+        plainBus.ram[0x1000 + index * 2] = UInt8(word >> 8)
+        plainBus.ram[0x1000 + index * 2 + 1] = UInt8(word & 0xFF)
+    }
+    var plain = MC68040()
+    plain.statusRegister = 0x2700
+    plain.programCounter = 0x1000
+    plain[address: 0] = device ? 0x00DE_0100 : 0x0012_8000
+    plain[data: 1] = 1_000
+    var compiled = plain, compiledBus = plainBus
+    for batch in [1, 5, 997, 2_000, 1_003] {
+        var done = 0, doneCompiled = 0
+        try plain.run(memory: &plainBus, instructions: batch, executed: &done)
+        try compiled.run(memory: &compiledBus, instructions: batch, executed: &doneCompiled, routines: NoHostRoutines(), blocks: blocks)
+        #expect(done == doneCompiled && compiled == plain && compiledBus.written == plainBus.written && compiledBus.log == plainBus.log)
+        plainBus.needsAttention = false
+        compiledBus.needsAttention = false
+    }
+    if !device {
+        #expect(compiled[data: 0] == 1_000 && compiled[data: 1] == 0)
+        // Whole passes ran in a few block runs, not one a pass.
+        #expect(blocks.runs < 20 && blocks.instructions > 3_900)
+    }
+}
+#endif
