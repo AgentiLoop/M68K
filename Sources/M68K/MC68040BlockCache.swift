@@ -56,7 +56,7 @@ public final class MC68040BlockCache: @unchecked Sendable {
 
     /// A compiled block: the register block and the cache in, instructions done out.
     @usableFromInline typealias Entry = @convention(c) (UnsafeMutableRawPointer, UnsafeMutableRawPointer?, UInt32) -> UInt32
-    @usableFromInline static let slotBits = 18
+    @usableFromInline static let slotBits = 19
     @usableFromInline static let longest = 32
     @usableFromInline let slots: UnsafeMutablePointer<Slot>
     @usableFromInline let words: UnsafeMutablePointer<UInt16>
@@ -265,7 +265,19 @@ public final class MC68040BlockCache: @unchecked Sendable {
     @inlinable func block<Base: M68KBus>(at pc: UInt32, opcode: UInt16, supervisor: Bool, limit: Int,
                                          memory: inout MC68040TranslatingBus<Base>) -> (entry: UnsafeRawPointer, low: UInt32, high: UInt32)? {
         #if arch(arm64)
-        let index = Int(pc >> 1) & ((1 << Self.slotBits) - 1)
+        // The address bits above the table's span are mixed in, and the privilege level: code
+        // at the same offset in different 512 KB stretches (the kernel's, a program's, a
+        // library's) would otherwise take each other's slots and compile again and again.
+        var index = Int((pc >> 1) ^ ((pc >> 19) &* 0x2F1B) ^ (supervisor ? 0x15555 : 0)) & ((1 << Self.slotBits) - 1)
+        // Two places for a block: its own slot and the next one's (an entry point is seldom
+        // two bytes from another, so the neighbour is usually free). Taken over by a block
+        // only when its own slot holds another and the neighbour is free or already its own.
+        if slots[index].pc != pc || slots[index].supervisor != supervisor {
+            let other = index ^ 1
+            if (slots[other].pc == pc && slots[other].supervisor == supervisor) || (slots[other].pc == 1 && slots[index].pc != 1) {
+                index = other
+            }
+        }
         let slot = slots + index
         let stored = words + index * Self.longest
         // The page's version, read before the words are: a write after this changes it.

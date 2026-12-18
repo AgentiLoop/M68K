@@ -20,7 +20,7 @@ final class CodeArena {
     private(set) var generation = 0
 
     /// Nil when the host gives no memory that can be both written and executed.
-    init?(capacity: Int = 64 << 20) {
+    init?(capacity: Int = 256 << 20) {
         guard let region = mmap(nil, capacity, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANON | MAP_JIT, -1, 0),
               region != MAP_FAILED else { return nil }
         memory = region
