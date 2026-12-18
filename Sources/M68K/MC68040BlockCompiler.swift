@@ -77,11 +77,14 @@ enum MC68040BlockCompiler {
         let top = asm.label()
         asm.bind(top)
         while count < maxInstructions && used < words.count {
-            var trial = asm, trialExits = exits
+            // Emitted in place; an instruction that does not compile is taken back out.
+            let point = asm.checkpoint, exitCount = exits.count
             let first = words[used]
-            guard let consumed = emit(Array(words[used...]), index: count, pc: address, start: pc, &trial, &trialExits) else { break }
-            asm = trial
-            exits = trialExits
+            guard let consumed = emit(Array(words[used..<min(used + 8, words.count)]), index: count, pc: address, start: pc, &asm, &exits) else {
+                asm.rollBack(to: point)
+                exits.removeSubrange(exitCount...)
+                break
+            }
             used += consumed
             count += 1
             address &+= UInt32(consumed * 2)

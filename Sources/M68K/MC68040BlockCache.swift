@@ -50,7 +50,7 @@ public final class MC68040BlockCache: @unchecked Sendable {
 
     /// A compiled block: the register block and the cache in, instructions done out.
     @usableFromInline typealias Entry = @convention(c) (UnsafeMutableRawPointer, UnsafeMutableRawPointer?, UInt32) -> UInt32
-    @usableFromInline static let slotBits = 16
+    @usableFromInline static let slotBits = 18
     @usableFromInline static let longest = 32
     @usableFromInline let slots: UnsafeMutablePointer<Slot>
     @usableFromInline let words: UnsafeMutablePointer<UInt16>

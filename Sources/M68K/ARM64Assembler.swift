@@ -27,6 +27,17 @@ struct ARM64Assembler {
         self.forwarded = forwarded
     }
 
+    /// Where the assembler stands, to go back to when an instruction turns out not to compile.
+    struct Checkpoint { let code: Int, labels: Int, fixups: Int, callsHelper: Bool }
+    var checkpoint: Checkpoint { Checkpoint(code: code.count, labels: labels.count, fixups: fixups.count, callsHelper: callsHelper) }
+    mutating func rollBack(to point: Checkpoint) {
+        code.removeSubrange(point.code...)
+        labels.removeSubrange(point.labels...)
+        fixups.removeSubrange(point.fixups...)
+        callsHelper = point.callsHelper
+        forwardedStore = nil
+    }
+
     mutating func label() -> Int { labels.append(-1); return labels.count - 1 }
     mutating func bind(_ label: Int) { forwardedStore = nil; labels[label] = code.count }
     mutating func emit(_ word: UInt32) { forwardedStore = nil; code.append(word) }
