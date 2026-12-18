@@ -362,7 +362,7 @@ public struct MC68040: Equatable, Sendable {
                                         continue
                                     }
                                 }
-                                if !storeFaulted, let blocks, MC68040BlockCache.compilable(opcode) {
+                                if !storeFaulted, let blocks, fast[Int(opcode)] != 1, MC68040BlockCache.compilable(opcode) {
                                     let done = blocks.run(&cpu, opcode: opcode, limit: count - executed, executed: executed, memory: &bus)
                                     if let fault = blocks.takeFault() {
                                         // As the faulting instruction would have thrown it.

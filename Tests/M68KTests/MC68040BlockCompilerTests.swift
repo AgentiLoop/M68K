@@ -62,6 +62,43 @@ private func compare(_ program: [UInt16], arena: CodeArena, _ random: inout Rand
     return (d + a).joined(separator: ",") + sr + (actual.programCounter == expected.programCounter ? "" : " PC")
 }
 
+/// Every Bcc and BRA with a byte displacement, Bcc.W and every DBcc, alone, on random
+/// registers and condition codes: taken or not, the PC, the counter and nothing else.
+@Test func everyBranchMatchesTheInterpreter() throws {
+    let arena = try #require(CodeArena())
+    var random = Random(state: 0x6804_0004)
+    var failures: [String] = []
+    var programs: [[UInt16]] = []
+    for opcode in UInt16(0x6000)...0x6FFF where opcode & 0x0F00 != 0x0100 && opcode & 0xFF != 0xFF {
+        programs.append(opcode & 0xFF == 0 ? [opcode, UInt16(truncatingIfNeeded: -0x0122)] : [opcode])
+    }
+    for condition in 0..<16 { for register in 0..<8 {
+        programs.append([UInt16(0x50C8 | condition << 8 | register), 0xFFF6])
+    } }
+    for words in programs {
+        #expect(MC68040BlockCompiler.isBranch(words[0]))
+        let (code, count, used) = MC68040BlockCompiler.assemble(words, pc: origin)
+        guard count == 1, used == words.count else { failures.append("\(words): not compiled"); continue }
+        let entry = unsafeBitCast(arena.install(code), to: MC68040BlockCompiler.Entry.self)
+        for _ in 0..<(words.count == 2 ? 40 : 3) {
+            var (expected, bus) = machine(words, &random)
+            if random.below(3) == 0 { expected[data: Int(words[0] & 7)] = expected[data: Int(words[0] & 7)] & 0xFFFF_0000 }
+            let block = MC68040RegisterBlock()
+            block.load(from: expected)
+            var actual = expected
+            try expected.step(memory: &bus)
+            let done = entry(block.base, nil)
+            block.store(into: &actual)
+            if done != 1 || actual != expected {
+                failures.append("\(words.map { String($0, radix: 16) }) PC \(String(expected.programCounter, radix: 16)) vs \(String(actual.programCounter, radix: 16))")
+                break
+            }
+        }
+        if failures.count >= 10 { break }
+    }
+    #expect(failures.isEmpty, "\(failures.joined(separator: "\n"))")
+}
+
 @Test func compiledOpcodesCoverTheRegisterInstructions() {
     // MOVEQ alone is 2,048 opcodes; every family here together is 5,888.
     #expect(compiled.count == 5_888)
@@ -78,7 +115,7 @@ private func compare(_ program: [UInt16], arena: CodeArena, _ random: inout Rand
     }
     // Not compiled: branches, ADDX, MUL, DIV, ABCD, CMPM, MOVE to SR, immediate, absolute,
     // indexed and PC-relative operands, MOVE.B to an address register.
-    for opcode: UInt16 in [0x6000, 0x51C8, 0xD181, 0xC0C1, 0x80C1, 0xC101, 0xB188, 0x46C0, 0x203C,
+    for opcode: UInt16 in [0x6100, 0x6102, 0x60FF, 0x6EFF, 0xD181, 0xC0C1, 0x80C1, 0xC101, 0xB188, 0x46C0, 0x203C,
                            0x2038, 0x2030, 0x203A, 0x21C0, 0x1040, 0x4E75, 0x4E71, 0xE188] {
         #expect(!MC68040BlockCompiler.compiles(opcode), "\(String(opcode, radix: 16))")
     }
@@ -115,7 +152,10 @@ private func compare(_ program: [UInt16], arena: CodeArena, _ random: inout Rand
 }
 
 @Test func assemblyStopsAtTheFirstInstructionItDoesNotCompile() {
-    #expect(MC68040BlockCompiler.assemble([0x7001, 0x5280, 0x6000, 0x7002], pc: origin).count == 2)
+    #expect(MC68040BlockCompiler.assemble([0x7001, 0x5280, 0x4E75, 0x7002], pc: origin).count == 2)
+    // BRA ends the block: nothing after it can run.
+    let bra = MC68040BlockCompiler.assemble([0x7001, 0x60FE, 0x7002], pc: origin)
+    #expect(bra.count == 2 && bra.words == 2)
     #expect(MC68040BlockCompiler.assemble([0x4E75], pc: origin).count == 0)
     #expect(MC68040BlockCompiler.assemble([UInt16](repeating: 0x5280, count: 100), pc: origin).count == MC68040BlockCompiler.maxInstructions)
     // MOVE.L 4(A0),8(A1) takes three words; a missing extension word ends the block before it.

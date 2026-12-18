@@ -211,6 +211,7 @@ public final class MC68040BlockCache: @unchecked Sendable {
                 }
                 found += instruction
                 instructions += 1
+                if first & 0xFF00 == 0x6000 { break } // BRA (MC68040BlockCompiler.endsBlock)
             }
             compile(slot, stored, pc: pc, supervisor: supervisor, words: found, instructions: instructions)
         }

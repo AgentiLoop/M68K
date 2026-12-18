@@ -97,7 +97,15 @@ private func program(_ random: inout Random) -> [UInt16] {
     var words: [UInt16] = []
     while words.count < 0x2F0 {
         switch random.below(10) {
-        case 0: words.append(0x4E71) // NOP
+        case 0:
+            // A branch within the program (now and then into an extension word), or a NOP.
+            let span = UInt16(truncatingIfNeeded: (random.below(40) - 24) * 2)
+            switch random.below(4) {
+            case 0: words.append(UInt16(0x6000 | random.below(16) << 8) | (span == 0 ? 2 : span & 0xFF))
+            case 1: words += [UInt16(0x50C8 | random.below(16) << 8 | random.below(8)), span &- 2]
+            case 2: words.append(0x4E71)
+            default: words.append(UInt16(0x6200 | random.below(14) << 8) | (span == 0 ? 2 : span & 0xFF))
+            }
         case 1, 2, 3, 4: words += memoryMove(&random)
         default: words.append(registerOpcodes[random.below(registerOpcodes.count)])
         }
@@ -174,8 +182,8 @@ private func start(_ words: [UInt16], _ random: inout Random) -> (MC68040, Mirro
 @Test func aRewrittenBlockIsCompiledAgain() throws {
     let blocks = try #require(MC68040BlockCache())
     var bus = TestBus()
-    // MOVEQ #1,D0; ADDQ.L #1,D0; ADDQ.L #1,D0; BRA.S *
-    for (index, byte) in [0x70, 0x01, 0x52, 0x80, 0x52, 0x80, 0x60, 0xFE].enumerated() { bus.ram[0x1000 + index] = UInt8(byte) }
+    // MOVEQ #1,D0; ADDQ.L #1,D0; ADDQ.L #1,D0; NOP
+    for (index, byte) in [0x70, 0x01, 0x52, 0x80, 0x52, 0x80, 0x4E, 0x71].enumerated() { bus.ram[0x1000 + index] = UInt8(byte) }
     var cpu = MC68040()
     cpu.statusRegister = 0x2700
     func runFrom(_ cpu: inout MC68040) throws {
@@ -194,9 +202,9 @@ private func start(_ words: [UInt16], _ random: inout Random) -> (MC68040, Mirro
 @Test func aBlockThatStoresIntoItselfEndsAfterTheStore() throws {
     let blocks = try #require(MC68040BlockCache())
     var bus = TestBus()
-    // MOVE.W D1,(A0); MOVEQ #1,D0; MOVEQ #2,D0; BRA.S *  with A0 at the second MOVEQ and
+    // MOVE.W D1,(A0); MOVEQ #1,D0; MOVEQ #2,D0; NOP  with A0 at the second MOVEQ and
     // D1 = MOVEQ #7,D0: the interpreter then runs MOVEQ #7,D0.
-    for (index, byte) in [0x30, 0x81, 0x70, 0x01, 0x70, 0x02, 0x60, 0xFE].enumerated() { bus.ram[0x1000 + index] = UInt8(byte) }
+    for (index, byte) in [0x30, 0x81, 0x70, 0x01, 0x70, 0x02, 0x4E, 0x71].enumerated() { bus.ram[0x1000 + index] = UInt8(byte) }
     var cpu = MC68040()
     cpu.statusRegister = 0x2700
     cpu[address: 0] = 0x1004

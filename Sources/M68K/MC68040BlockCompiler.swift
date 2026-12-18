@@ -7,8 +7,9 @@
 #if arch(arm64)
 
 /// Turns runs of 68040 instructions into AArch64 code working on an `MC68040RegisterBlock`:
-/// one-word instructions on data and address registers, and MOVE/MOVEA whose operands are
-/// registers or memory through (An), (An)+, -(An) and (d16,An). Each instruction does
+/// one-word instructions on data and address registers, MOVE/MOVEA whose operands are
+/// registers or memory through (An), (An)+, -(An) and (d16,An), and Bcc, BRA and DBcc (a
+/// branch taken leaves the block at its target; one not taken goes on in the block). Each instruction does
 /// exactly what the interpreter does, condition codes included; `MC68040BlockCompilerTests`
 /// and `MC68040BlockRunTests` compare the two.
 ///
@@ -51,8 +52,9 @@ enum MC68040BlockCompiler {
 
     static func compiles(_ opcode: UInt16) -> Bool { length(opcode) > 0 }
 
-    /// One word, no memory access: code that needs no context and calls nothing.
+    /// One word, no memory access and no branch: code that needs no context and calls nothing.
     static func registerOnly(_ opcode: UInt16) -> Bool {
+        guard !isBranch(opcode) else { return false }
         var scratch = ARM64Assembler(block: block)
         var exits: [Exit] = []
         return emit([opcode], index: 0, pc: 0, &scratch, &exits) == 1 && !scratch.callsHelper
@@ -67,12 +69,14 @@ enum MC68040BlockCompiler {
         var used = 0, count = 0, address = pc
         while count < maxInstructions && used < words.count {
             var trial = asm, trialExits = exits
+            let first = words[used]
             guard let consumed = emit(Array(words[used...]), index: count, pc: address, &trial, &trialExits) else { break }
             asm = trial
             exits = trialExits
             used += consumed
             count += 1
             address &+= UInt32(consumed * 2)
+            if endsBlock(first) { break }
         }
         guard count > 0 else { return ([], 0, 0) }
         let leave = asm.label()
@@ -116,7 +120,36 @@ enum MC68040BlockCompiler {
         asm.b(leave)
     }
 
+    /// Bcc/BRA or DBcc.
+    static func isBranch(_ opcode: UInt16) -> Bool { opcode >> 12 == 6 || opcode & 0xF0F8 == 0x50C8 }
+
+    /// BRA: nothing after it in a block runs.
+    static func endsBlock(_ opcode: UInt16) -> Bool { opcode & 0xFF00 == 0x6000 }
+
     // MARK: - Pieces
+
+    /// The host's NZCV from the 68K's CCR, C inverted, so that each 68K condition (2...15)
+    /// is one host condition: `hostCondition`.
+    private static func loadHostFlags(_ asm: inout ARM64Assembler) {
+        asm.ldr(9, block, status)
+        asm.lslImm(10, 9, 28)                      // N to bit 31, Z to bit 30
+        asm.movImm(13, 0xC000_0000)
+        asm.andReg(10, 10, 13)
+        asm.movImm(13, 1)
+        asm.eorReg(11, 9, 13)
+        asm.andReg(11, 11, 13)
+        asm.orrLsl(10, 10, 11, 29)                 // not C to bit 29
+        asm.lsrImm(12, 9, 1)
+        asm.andReg(12, 12, 13)
+        asm.orrLsl(10, 10, 12, 28)                 // V to bit 28
+        asm.emit(0xD51B_420A)                      // msr nzcv, x10
+    }
+
+    /// The host condition that holds after `loadHostFlags` when 68K condition `condition` does.
+    private static func hostCondition(_ condition: Int) -> UInt32 {
+        typealias A = ARM64Assembler
+        return [0, 0, A.hi, A.ls, A.cs, A.cc, A.ne, A.eq, A.vc, A.vs, A.pl, A.mi, A.ge, A.lt, A.gt, A.le][condition]
+    }
 
     private static func adds(_ asm: inout ARM64Assembler, _ rd: UInt32, _ rn: UInt32, _ rm: UInt32) { asm.emit(0x2B00_0000 | rm << 16 | rn << 5 | rd) }
     private static func subs(_ asm: inout ARM64Assembler, _ rd: UInt32, _ rn: UInt32, _ rm: UInt32) { asm.emit(0x6B00_0000 | rm << 16 | rn << 5 | rd) }
@@ -261,6 +294,49 @@ enum MC68040BlockCompiler {
                 return 1
             }
             return emitMove(words, size: size, index: index, pc: pc, &asm, &exits)
+
+        case 0x6: // Bcc, BRA; a branch taken leaves the block, one not taken goes on in it
+            let condition = (op >> 8) & 15
+            guard condition != 1, op & 0xFF != 0xFF else { return nil } // BSR; 32-bit displacement
+            var displacement = UInt32(bitPattern: Int32(Int8(truncatingIfNeeded: op)))
+            var used = 1
+            if op & 0xFF == 0 {
+                guard words.count > 1 else { return nil }
+                displacement = UInt32(bitPattern: Int32(Int16(bitPattern: words[1])))
+                used = 2
+            }
+            let taken = asm.label()
+            exits.append(Exit(label: taken, count: index + 1, pc: pc &+ 2 &+ displacement))
+            if condition == 0 {
+                asm.b(taken)
+            } else {
+                loadHostFlags(&asm)
+                asm.bCond(hostCondition(condition), taken)
+            }
+            return used
+
+        case 0x5 where op & 0xF0F8 == 0x50C8: // DBcc
+            guard words.count > 1 else { return nil }
+            let condition = (op >> 8) & 15
+            guard condition != 0 else { return 2 } // DBT: the condition holds, nothing happens
+            let target = pc &+ 2 &+ UInt32(bitPattern: Int32(Int16(bitPattern: words[1])))
+            let finished = asm.label()
+            if condition != 1 {
+                loadHostFlags(&asm)
+                asm.bCond(hostCondition(condition), finished)
+            }
+            asm.ldr(8, block, d(low))
+            asm.subImm(9, 8, 1)
+            insert(&asm, 8, 9, bits: 16)
+            asm.str(8, block, d(low))
+            asm.lslImm(10, 9, 16)                  // the counter's new low word, at the top
+            asm.movImm(11, 0xFFFF_0000)
+            asm.cmpReg(10, 11)
+            let taken = asm.label()
+            exits.append(Exit(label: taken, count: index + 1, pc: target))
+            asm.bCond(ARM64Assembler.ne, taken)
+            asm.bind(finished)
+            return 2
 
         case 0x5 where sizeField != 3 && mode <= 1: // ADDQ, SUBQ to Dn or An
             let quick = UInt32(high == 0 ? 8 : high)
