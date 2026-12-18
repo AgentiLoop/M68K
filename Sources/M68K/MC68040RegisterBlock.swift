@@ -23,22 +23,22 @@ public final class MC68040RegisterBlock: @unchecked Sendable {
 
     deinit { base.deallocate() }
 
-    public subscript(data index: Int) -> UInt32 {
+    @inlinable public subscript(data index: Int) -> UInt32 {
         get { base.load(fromByteOffset: Self.dataOffset + index * 4, as: UInt32.self) }
         set { base.storeBytes(of: newValue, toByteOffset: Self.dataOffset + index * 4, as: UInt32.self) }
     }
 
-    public subscript(address index: Int) -> UInt32 {
+    @inlinable public subscript(address index: Int) -> UInt32 {
         get { base.load(fromByteOffset: Self.addressOffset + index * 4, as: UInt32.self) }
         set { base.storeBytes(of: newValue, toByteOffset: Self.addressOffset + index * 4, as: UInt32.self) }
     }
 
-    public var programCounter: UInt32 {
+    @inlinable public var programCounter: UInt32 {
         get { base.load(fromByteOffset: Self.pcOffset, as: UInt32.self) }
         set { base.storeBytes(of: newValue, toByteOffset: Self.pcOffset, as: UInt32.self) }
     }
 
-    public var status: UInt16 {
+    @inlinable public var status: UInt16 {
         get { UInt16(truncatingIfNeeded: base.load(fromByteOffset: Self.statusOffset, as: UInt32.self)) }
         set { base.storeBytes(of: UInt32(newValue), toByteOffset: Self.statusOffset, as: UInt32.self) }
     }
@@ -50,7 +50,7 @@ public final class MC68040RegisterBlock: @unchecked Sendable {
     }
 
     /// Copy the processor's registers in, A7 as SR selects it.
-    public func load(from cpu: MC68040) {
+    @inlinable public func load(from cpu: MC68040) {
         base.storeBytes(of: cpu.dataRegisters.storage, toByteOffset: Self.dataOffset, as: SIMD8<UInt32>.self)
         base.storeBytes(of: cpu.addressRegisters.storage, toByteOffset: Self.addressOffset, as: SIMD8<UInt32>.self)
         self[address: 7] = cpu[address: 7]
@@ -60,7 +60,7 @@ public final class MC68040RegisterBlock: @unchecked Sendable {
 
     /// Copy the registers back. Compiled code never changes S or M, so A7 goes back to the
     /// stack pointer it came from; only the condition codes of SR are taken back.
-    public func store(into cpu: inout MC68040) {
+    @inlinable public func store(into cpu: inout MC68040) {
         var addresses = base.load(fromByteOffset: Self.addressOffset, as: SIMD8<UInt32>.self)
         cpu[address: 7] = addresses[7]
         addresses[7] = cpu.addressRegisters.storage[7]

@@ -364,6 +364,12 @@ public struct MC68040: Equatable, Sendable {
                                 }
                                 if !storeFaulted, let blocks, MC68040BlockCache.compilable(opcode) {
                                     let done = blocks.run(&cpu, opcode: opcode, limit: count - executed, executed: executed, memory: &bus)
+                                    if let fault = blocks.takeFault() {
+                                        // As the faulting instruction would have thrown it.
+                                        executed += done
+                                        instructionAddress = cpu.programCounter
+                                        throw fault
+                                    }
                                     if done > 0 {
                                         // Compiled instructions change neither SR's mode nor
                                         // the translation; a device access ends the run.

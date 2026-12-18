@@ -22,7 +22,7 @@ private struct Random {
     }
 }
 
-private let compiled: [UInt16] = (0...0xFFFF).map(UInt16.init).filter(MC68040BlockCompiler.compiles)
+private let compiled: [UInt16] = (0...0xFFFF).map(UInt16.init).filter(MC68040BlockCompiler.registerOnly)
 private let origin: UInt32 = 0x1000
 
 private func machine(_ program: [UInt16], _ random: inout Random) -> (MC68040, TestBus) {
@@ -44,7 +44,7 @@ private func machine(_ program: [UInt16], _ random: inout Random) -> (MC68040, T
 
 /// Nil when both agree; otherwise what differed.
 private func compare(_ program: [UInt16], arena: CodeArena, _ random: inout Random) throws -> String? {
-    let (code, count) = MC68040BlockCompiler.assemble(program)
+    let (code, count, _) = MC68040BlockCompiler.assemble(program, pc: origin)
     guard count == program.count else { return "compiled \(count) of \(program.count)" }
     let entry = unsafeBitCast(arena.install(code), to: MC68040BlockCompiler.Entry.self)
     var (expected, bus) = machine(program, &random)
@@ -52,7 +52,7 @@ private func compare(_ program: [UInt16], arena: CodeArena, _ random: inout Rand
     block.load(from: expected)
     var actual = expected
     for _ in program { try expected.step(memory: &bus) }
-    guard entry(block.base) == UInt32(count) else { return "wrong count" }
+    guard entry(block.base, nil) == UInt32(count) else { return "wrong count" }
     block.store(into: &actual)
     if actual == expected { return nil }
     let d = (0..<8).filter { actual[data: $0] != expected[data: $0] }.map { "D\($0)" }
@@ -70,10 +70,16 @@ private func compare(_ program: [UInt16], arena: CodeArena, _ random: inout Rand
                            0x4280, 0x4480, 0x4680, 0x4A80, 0x4840, 0x4880, 0x48C0, 0x49C0] {
         #expect(MC68040BlockCompiler.compiles(opcode), "\(String(opcode, radix: 16))")
     }
-    // Not register-only, or not one word: memory operands, branches, ADDX, MUL, DIV, ABCD,
-    // CMPM, MOVE to SR, immediates with extension words.
-    for opcode: UInt16 in [0x2010, 0x2081, 0x6000, 0x51C8, 0xD181, 0xC0C1, 0x80C1, 0xC101, 0xB188,
-                           0x46C0, 0x203C, 0x4E75, 0x4E71, 0xE188] {
+    // MOVE with memory operands compiles, with its extension words, but is not register-only.
+    for (opcode, words): (UInt16, Int) in [(0x2010, 1), (0x2081, 1), (0x20D9, 1), (0x2121, 1), (0x2028, 2),
+                                           (0x2168, 3), (0x1F00, 1), (0x3228, 2)] {
+        #expect(MC68040BlockCompiler.length(opcode) == words, "\(String(opcode, radix: 16))")
+        #expect(!MC68040BlockCompiler.registerOnly(opcode))
+    }
+    // Not compiled: branches, ADDX, MUL, DIV, ABCD, CMPM, MOVE to SR, immediate, absolute,
+    // indexed and PC-relative operands, MOVE.B to an address register.
+    for opcode: UInt16 in [0x6000, 0x51C8, 0xD181, 0xC0C1, 0x80C1, 0xC101, 0xB188, 0x46C0, 0x203C,
+                           0x2038, 0x2030, 0x203A, 0x21C0, 0x1040, 0x4E75, 0x4E71, 0xE188] {
         #expect(!MC68040BlockCompiler.compiles(opcode), "\(String(opcode, radix: 16))")
     }
 }
@@ -109,8 +115,12 @@ private func compare(_ program: [UInt16], arena: CodeArena, _ random: inout Rand
 }
 
 @Test func assemblyStopsAtTheFirstInstructionItDoesNotCompile() {
-    #expect(MC68040BlockCompiler.assemble([0x7001, 0x5280, 0x6000, 0x7002]).count == 2)
-    #expect(MC68040BlockCompiler.assemble([0x4E75]).count == 0)
-    #expect(MC68040BlockCompiler.assemble([UInt16](repeating: 0x5280, count: 100)).count == MC68040BlockCompiler.maxInstructions)
+    #expect(MC68040BlockCompiler.assemble([0x7001, 0x5280, 0x6000, 0x7002], pc: origin).count == 2)
+    #expect(MC68040BlockCompiler.assemble([0x4E75], pc: origin).count == 0)
+    #expect(MC68040BlockCompiler.assemble([UInt16](repeating: 0x5280, count: 100), pc: origin).count == MC68040BlockCompiler.maxInstructions)
+    // MOVE.L 4(A0),8(A1) takes three words; a missing extension word ends the block before it.
+    let move = MC68040BlockCompiler.assemble([0x7001, 0x2368, 0x0004, 0x0008, 0x7002], pc: origin)
+    #expect(move.count == 3 && move.words == 5)
+    #expect(MC68040BlockCompiler.assemble([0x7001, 0x2368, 0x0004], pc: origin).count == 1)
 }
 #endif

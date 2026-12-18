@@ -2,9 +2,14 @@ import Testing
 @testable import M68K
 
 #if arch(arm64)
-// `MC68040.run` with compiled blocks against `run` without: random programs of compiled
-// instructions broken up by stores to memory and NOPs (which end a block), run in batches
-// of random sizes so that blocks meet the end of a batch.
+// `MC68040.run` with compiled blocks against `run` without, on random programs of compiled
+// instructions (register-only ones and MOVE with memory operands) broken up by NOPs and run
+// in batches of random sizes. The bus mirrors 64 KB of RAM over every address, except a
+// window that answers with a bus error and a window of "device" that asks the run to end
+// and logs each access with the instruction it came from. Above $FFFF the program's own
+// bytes are not mirrored (a store there goes to a shadow copy): a block notices a store into
+// its own code at the addresses it runs from, not through an alias (MC68040BlockCache).
+// Registers, memory, the log and every batch's count must come out the same.
 
 private struct Random {
     var state: UInt64
@@ -15,37 +20,109 @@ private struct Random {
     mutating func below(_ bound: Int) -> Int { Int(next() % UInt64(bound)) }
 }
 
-private let compiledOpcodes = (0...0xFFFF).map(UInt16.init).filter { MC68040BlockCache.compilable[Int($0)] }
+private struct BusError: M68KAccessFault, Equatable {
+    let faultAddress: UInt32
+    let faultIsWrite: Bool
+}
+
+private struct MirrorBus: M68KBus {
+    var ram = [UInt8](repeating: 0, count: 0x1_0000)
+    var shadow = [UInt8](repeating: 0, count: 0x1_0000)
+    static let program = 0x1000..<0x1600
+    var needsAttention = false
+    var progress = 0
+    /// Device accesses: (instructions of the run done, address, value or -1 for a read).
+    var log: [String] = []
+
+    private mutating func check(_ address: UInt32, write: Bool) throws -> Bool {
+        switch (address >> 16) & 0xFF {
+        case 0x5A: throw BusError(faultAddress: address, faultIsWrite: write)
+        case 0xDE: needsAttention = true; return true
+        default: return false
+        }
+    }
+    mutating func readByte(at address: UInt32) throws -> UInt8 {
+        if try check(address, write: false) { log.append("\(progress) r \(address)"); return 0xA5 }
+        let index = Int(address & 0xFFFF)
+        return address > 0xFFFF && Self.program.contains(index) ? shadow[index] : ram[index]
+    }
+    mutating func writeByte(_ value: UInt8, at address: UInt32) throws {
+        if try check(address, write: true) { log.append("\(progress) w \(address) \(value)"); return }
+        let index = Int(address & 0xFFFF)
+        if address > 0xFFFF && Self.program.contains(index) { shadow[index] = value } else { ram[index] = value }
+    }
+    mutating func readWord(at address: UInt32) throws -> UInt16 {
+        UInt16(try readByte(at: address)) << 8 | UInt16(try readByte(at: address &+ 1))
+    }
+    mutating func longRead(at address: UInt32) throws -> UInt32 {
+        UInt32(try readWord(at: address)) << 16 | UInt32(try readWord(at: address &+ 2))
+    }
+    mutating func writeWord(_ value: UInt16, at address: UInt32) throws {
+        try writeByte(UInt8(value >> 8), at: address)
+        try writeByte(UInt8(truncatingIfNeeded: value), at: address &+ 1)
+    }
+    mutating func writeLong(_ value: UInt32, at address: UInt32) throws {
+        try writeWord(UInt16(value >> 16), at: address)
+        try writeWord(UInt16(truncatingIfNeeded: value), at: address &+ 2)
+    }
+    mutating func runProgress(_ executed: Int) { progress = executed }
+}
+
+private let registerOpcodes = (0...0xFFFF).map(UInt16.init).filter(MC68040BlockCompiler.registerOnly)
+
+/// MOVE or MOVEA with a random size and operands, at least one of them in memory.
+private func memoryMove(_ random: inout Random) -> [UInt16] {
+    while true {
+        let size = [1, 3, 2][random.below(3)] // the size field: byte, word, long
+        let sourceMode = random.below(6), destinationMode = random.below(6)
+        guard sourceMode >= 2 || destinationMode >= 2 else { continue }
+        guard size != 1 || (sourceMode != 1 && destinationMode != 1) else { continue }
+        let opcode = UInt16(size << 12 | random.below(8) << 9 | destinationMode << 6 | sourceMode << 3 | random.below(8))
+        var words = [opcode]
+        for mode in [sourceMode, destinationMode] where mode == 5 {
+            words.append(UInt16(truncatingIfNeeded: [0, 2, 4, 0x7FFE, -2, -0x8000, 1][random.below(7)]))
+        }
+        return words
+    }
+}
 
 private func program(_ random: inout Random) -> [UInt16] {
     var words: [UInt16] = []
-    while words.count < 400 {
+    while words.count < 0x2F0 {
         switch random.below(10) {
-        case 0: words += [0x21C0 | UInt16(random.below(8)), 0x7000 + UInt16(random.below(64) * 4)] // MOVE.L Dn,$7xxx.W
-        case 1: words.append(0x4E71) // NOP
-        default: words.append(compiledOpcodes[random.below(compiledOpcodes.count)])
+        case 0: words.append(0x4E71) // NOP
+        case 1, 2, 3, 4: words += memoryMove(&random)
+        default: words.append(registerOpcodes[random.below(registerOpcodes.count)])
         }
     }
     return words + [0x60FE] // BRA.S to itself
 }
 
-private func instructions(in words: [UInt16]) -> Int {
-    var count = 0, index = 0
-    while index < words.count - 1 { index += words[index] & 0xF1F8 == 0x21C0 ? 2 : 1; count += 1 }
-    return count
+/// An address register's value: plain RAM mostly, now and then the hole or the device.
+private func address(_ random: inout Random) -> UInt32 {
+    let low = UInt32(random.below(0x1_0000))
+    switch random.below(12) {
+    case 0: return 0x005A_0000 | low
+    case 1: return 0x00DE_0000 | low
+    default: return UInt32(random.below(256)) << 24 | 0x0012_0000 | low
+    }
 }
 
-private func start(_ words: [UInt16], _ random: inout Random) -> (MC68040, TestBus) {
-    var bus = TestBus()
+private func start(_ words: [UInt16], _ random: inout Random) -> (MC68040, MirrorBus) {
+    var bus = MirrorBus()
+    for index in bus.ram.indices { bus.ram[index] = UInt8(truncatingIfNeeded: random.next()) }
     for (index, word) in words.enumerated() {
         bus.ram[0x1000 + index * 2] = UInt8(word >> 8)
         bus.ram[0x1000 + index * 2 + 1] = UInt8(word & 0xFF)
     }
     var cpu = MC68040()
+    cpu.stopsOnIllegalInstruction = false
+    cpu.stopsOnAddressError = false
     for index in 0..<8 { cpu[data: index] = UInt32(truncatingIfNeeded: random.next()) }
-    for index in 0..<7 { cpu[address: index] = UInt32(truncatingIfNeeded: random.next()) }
-    cpu.interruptStackPointer = UInt32(truncatingIfNeeded: random.next())
-    cpu.statusRegister = 0x2700 | UInt16(random.below(32))
+    for index in 0..<7 { cpu[address: index] = address(&random) }
+    cpu.interruptStackPointer = address(&random)
+    cpu.userStackPointer = address(&random)
+    cpu.statusRegister = [0x2700, 0x0700][random.below(2)] | UInt16(random.below(32))
     cpu.programCounter = 0x1000
     return (cpu, bus)
 }
@@ -53,24 +130,36 @@ private func start(_ words: [UInt16], _ random: inout Random) -> (MC68040, TestB
 @Test func runWithCompiledBlocksMatchesTheInterpreter() throws {
     let blocks = try #require(MC68040BlockCache())
     var random = Random(state: 0x6804_0003)
-    for _ in 0..<200 {
+    var touched = 0, stops = 0
+    for trial in 0..<300 {
         let words = program(&random)
         var (plain, plainBus) = start(words, &random)
         var compiled = plain, compiledBus = plainBus
-        var left = instructions(in: words)
-        while left > 0 {
-            let batch = min(left, 1 + random.below(40))
+        var total = 0
+        while total < 500 {
+            let batch = 1 + random.below(40)
             var done = 0, doneCompiled = 0
-            try plain.run(memory: &plainBus, instructions: batch, executed: &done)
-            try compiled.run(memory: &compiledBus, instructions: batch, executed: &doneCompiled,
-                             routines: NoHostRoutines(), blocks: blocks)
-            #expect(done == batch && doneCompiled == batch)
-            left -= batch
+            var thrown: String?, errorCompiled: String?
+            do { try plain.run(memory: &plainBus, instructions: batch, executed: &done) } catch { thrown = "\(error)" }
+            do {
+                try compiled.run(memory: &compiledBus, instructions: batch, executed: &doneCompiled,
+                                 routines: NoHostRoutines(), blocks: blocks)
+            } catch { errorCompiled = "\(error)" }
+            #expect(thrown == errorCompiled && done == doneCompiled, "trial \(trial) after \(total)")
+            if plainBus.needsAttention { stops += 1 }
+            #expect(plainBus.needsAttention == compiledBus.needsAttention)
+            plainBus.needsAttention = false
+            compiledBus.needsAttention = false
+            guard thrown == nil, errorCompiled == nil, done == doneCompiled, compiled == plain else { break }
+            total += done
         }
-        #expect(compiled == plain)
-        #expect(compiledBus.ram == plainBus.ram)
-        #expect(plain.programCounter == 0x1000 + UInt32(words.count - 1) * 2)
+        #expect(compiled == plain, "trial \(trial)")
+        #expect(compiledBus.ram == plainBus.ram && compiledBus.shadow == plainBus.shadow, "trial \(trial)")
+        #expect(compiledBus.log == plainBus.log, "trial \(trial)")
+        if !plainBus.log.isEmpty { touched += 1 }
     }
+    // The programs did reach the device, and blocks with memory operands ran.
+    #expect(stops > 100 && touched > 50)
     #expect(blocks.runs > 1_000 && blocks.instructions >= 2 * blocks.runs)
 }
 
@@ -92,5 +181,23 @@ private func start(_ words: [UInt16], _ random: inout Random) -> (MC68040, TestB
     try runFrom(&cpu)
     #expect(cpu[data: 0] == 2 && cpu[data: 4] == 1)
     #expect(blocks.compiled == 2 && blocks.runs == 2)
+}
+
+@Test func aBlockThatStoresIntoItselfEndsAfterTheStore() throws {
+    let blocks = try #require(MC68040BlockCache())
+    var bus = TestBus()
+    // MOVE.W D1,(A0); MOVEQ #1,D0; MOVEQ #2,D0; BRA.S *  with A0 at the second MOVEQ and
+    // D1 = MOVEQ #7,D0: the interpreter then runs MOVEQ #7,D0.
+    for (index, byte) in [0x30, 0x81, 0x70, 0x01, 0x70, 0x02, 0x60, 0xFE].enumerated() { bus.ram[0x1000 + index] = UInt8(byte) }
+    var cpu = MC68040()
+    cpu.statusRegister = 0x2700
+    cpu[address: 0] = 0x1004
+    cpu[data: 1] = 0x7007
+    cpu.programCounter = 0x1000
+    var done = 0
+    try cpu.run(memory: &bus, instructions: 3, executed: &done, routines: NoHostRoutines(), blocks: blocks)
+    #expect(done == 3 && cpu[data: 0] == 7 && cpu.programCounter == 0x1006)
+    // The rest, rewritten, is a block of its own.
+    #expect(blocks.compiled == 2 && blocks.runs == 2 && blocks.instructions == 3)
 }
 #endif

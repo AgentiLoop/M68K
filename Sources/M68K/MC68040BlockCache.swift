@@ -1,31 +1,79 @@
 // Compiled blocks for `MC68040.run`: runs of the instructions MC68040BlockCompiler compiles,
 // found by their address and checked against memory before each run.
 
+#if arch(arm64)
+/// The C entry points compiled code calls; each finds the cache from its context pointer.
+private let blockLoad: @convention(c) (UnsafeMutableRawPointer, UInt32, UInt32) -> UInt64 = { context, address, info in
+    Unmanaged<MC68040BlockCache>.fromOpaque(context)._withUnsafeGuaranteedRef { $0.loader(address, info) }
+}
+private let blockStore: @convention(c) (UnsafeMutableRawPointer, UInt32, UInt32, UInt32) -> UInt32 = { context, address, value, info in
+    Unmanaged<MC68040BlockCache>.fromOpaque(context)._withUnsafeGuaranteedRef { $0.storer(address, value, info) }
+}
+#endif
+
 /// The blocks one processor has compiled. Passed to `MC68040.run(…, blocks:)`, it lets the
-/// run loop execute a run of register-only instructions as host code instead of one at a
-/// time. A block is used only when it is at least two instructions long and fits in what
-/// is left of the run; its words are read again (as the interpreter would fetch them)
-/// and compared before every use, so code the guest rewrote is compiled again.
+/// run loop execute a run of compiled instructions as host code instead of one at a time.
+/// A block is used only when it is at least two instructions long and fits in what is
+/// left of the run; its words are read again (as the interpreter would fetch them) and
+/// compared before every use, so code the guest rewrote is compiled again.
+///
+/// Compiled code reads and writes memory through the run's own bus (translation included),
+/// telling the bus before each access how many of the run's instructions are done, as the
+/// interpreter does. An access that throws ends the block before its instruction, with
+/// nothing of that instruction kept but the accesses already made, and the run loop throws
+/// the error as the interpreter would have. The exception: a store whose translation faults
+/// while the 68040 holds such stores back (`defersWriteFaults`) is left to the interpreter,
+/// which makes the instruction again and holds the store back; a device read that same
+/// instruction made before is then made twice. After an instruction that made the bus need
+/// attention, or wrote into the block's own words, the block ends. Only a store at the
+/// addresses the block runs from counts as one into its words: a store through another
+/// address of the same memory (an alias in the machine's map, or a second mapping of the
+/// page) reaches the block's later instructions only once the block has ended, as a store
+/// does not reach the 68040's own instruction cache.
 /// On hosts other than arm64 the initializer fails and nothing changes.
 public final class MC68040BlockCache: @unchecked Sendable {
-    private struct Slot {
-        var pc: UInt32 = 1          // odd: never an instruction address
-        var supervisor = false
-        var count: UInt8 = 0        // 0: nothing worth compiling here
-        var generation = 0
-        var entry: UInt = 0
+    @usableFromInline struct Slot {
+        @usableFromInline var pc: UInt32 = 1          // odd: never an instruction address
+        @usableFromInline var supervisor = false
+        @usableFromInline var count: UInt8 = 0        // instructions; 0: nothing worth compiling here
+        @usableFromInline var words: UInt8 = 0
+        @usableFromInline var entry: UInt = 0
+        @usableFromInline init(pc: UInt32 = 1, supervisor: Bool = false, count: UInt8 = 0, words: UInt8 = 0, entry: UInt = 0) {
+            self.pc = pc; self.supervisor = supervisor; self.count = count; self.words = words; self.entry = entry
+        }
     }
 
-    static let slotBits = 14
-    static let longest = 32
-    private let slots: UnsafeMutablePointer<Slot>
-    private let words: UnsafeMutablePointer<UInt16>
-    let registers = MC68040RegisterBlock()
+    /// A compiled block: the register block and the cache in, instructions done out.
+    @usableFromInline typealias Entry = @convention(c) (UnsafeMutableRawPointer, UnsafeMutableRawPointer?) -> UInt32
+    @usableFromInline static let slotBits = 16
+    @usableFromInline static let longest = 32
+    @usableFromInline let slots: UnsafeMutablePointer<Slot>
+    @usableFromInline let words: UnsafeMutablePointer<UInt16>
+    @usableFromInline let registers = MC68040RegisterBlock()
     #if arch(arm64)
     private let arena: CodeArena
+    private var generation = 0
     #endif
+
+    /// While a block runs: the run's bus, how many of the run's instructions were done
+    /// before the block, and the addresses of the block's words.
+    @exclusivity(unchecked) @usableFromInline var bus: UnsafeMutableRawPointer?
+    @exclusivity(unchecked) @usableFromInline var executedBefore = 0
+    @exclusivity(unchecked) @usableFromInline var codeLow: UInt32 = 0, codeHigh: UInt32 = 0
+    /// The error an access of the block threw, for the run loop to throw at that instruction.
+    @exclusivity(unchecked) @usableFromInline var fault: (any Error)?
+    /// The memory helpers for the bus type `busType` (made by `bind`).
+    @usableFromInline var busType: ObjectIdentifier?
+    /// Not optional, and not checked for exclusive access: an optional function is stored
+    /// generalized and read back through a thunk made for every call.
+    @exclusivity(unchecked) @usableFromInline var loader: (UInt32, UInt32) -> UInt64 = { _, _ in 1 << 32 }
+    @exclusivity(unchecked) @usableFromInline var storer: (UInt32, UInt32, UInt32) -> UInt32 = { _, _, _ in 1 }
+
+    @usableFromInline var compiledCount = 0, runCount = 0, instructionCount = 0
     /// Blocks compiled, runs of them and instructions they completed.
-    public private(set) var compiled = 0, runs = 0, instructions = 0
+    public var compiled: Int { compiledCount }
+    public var runs: Int { runCount }
+    public var instructions: Int { instructionCount }
 
     public init?() {
         #if arch(arm64)
@@ -35,6 +83,8 @@ public final class MC68040BlockCache: @unchecked Sendable {
         slots.initialize(repeating: Slot(), count: 1 << Self.slotBits)
         words = .allocate(capacity: (1 << Self.slotBits) * Self.longest)
         words.initialize(repeating: 0, count: (1 << Self.slotBits) * Self.longest)
+        registers.setHelper(MC68040BlockCompiler.loadHelper, unsafeBitCast(blockLoad, to: UInt.self))
+        registers.setHelper(MC68040BlockCompiler.storeHelper, unsafeBitCast(blockStore, to: UInt.self))
         #else
         return nil
         #endif
@@ -45,68 +95,151 @@ public final class MC68040BlockCache: @unchecked Sendable {
         words.deallocate()
     }
 
-    /// For every opcode: whether the compiler makes code for it.
-    @usableFromInline static let compilable: [Bool] = {
+    /// For every opcode: the words of the compiled instruction it starts, 0 for none.
+    @usableFromInline static let lengths: [UInt8] = {
         #if arch(arm64)
-        (0...0xFFFF).map { MC68040BlockCompiler.compiles(UInt16($0)) }
+        (0...0xFFFF).map { UInt8(MC68040BlockCompiler.length(UInt16($0))) }
         #else
-        [Bool](repeating: false, count: 0x1_0000)
+        [UInt8](repeating: 0, count: 0x1_0000)
         #endif
     }()
 
+    /// Whether an instruction starting with `opcode` is compiled.
+    @inlinable static func compilable(_ opcode: UInt16) -> Bool { lengths[Int(opcode)] != 0 }
+
+    /// The memory helpers, for a run whose bus is `MC68040TranslatingBus<Base>`.
+    @inlinable func bind<Base: M68KBus>(_: Base.Type) {
+        typealias Bus = MC68040TranslatingBus<Base>
+        loader = { [unowned(unsafe) self] address, info in
+            let bus = self.bus.unsafelyUnwrapped.assumingMemoryBound(to: Bus.self)
+            bus.pointee.runProgress(self.executedBefore + Int(info >> 8))
+            do {
+                let value: UInt32
+                switch info & 7 {
+                case 1: value = UInt32(try bus.pointee.readByte(at: address))
+                case 2: value = UInt32(try MC68040.readOperandWord(at: address, memory: &bus.pointee))
+                default: value = try MC68040.readOperandLong(at: address, memory: &bus.pointee)
+                }
+                return UInt64(value) | (bus.pointee.needsAttention ? 1 << 33 : 0)
+            } catch {
+                self.fault = error
+                return 1 << 32
+            }
+        }
+        storer = { [unowned(unsafe) self] address, value, info in
+            let bus = self.bus.unsafelyUnwrapped.assumingMemoryBound(to: Bus.self)
+            bus.pointee.runProgress(self.executedBefore + Int(info >> 8))
+            let defers = bus.pointee.defersWriteFaults
+            bus.pointee.defersWriteFaults = false
+            defer { bus.pointee.defersWriteFaults = defers }
+            let size = info & 7
+            do {
+                switch size {
+                case 1: try bus.pointee.writeByte(UInt8(truncatingIfNeeded: value), at: address)
+                case 2: try MC68040.writeOperandWord(UInt16(truncatingIfNeeded: value), at: address, memory: &bus.pointee)
+                default: try MC68040.writeOperandLong(value, at: address, memory: &bus.pointee)
+                }
+            } catch {
+                // A translation fault the 68040 holds back in a write-back register: the
+                // interpreter makes the instruction again and holds it back as it should.
+                if !(defers && error is MC68040TranslationFault) { self.fault = error }
+                return 1
+            }
+            let ownCode = address < self.codeHigh && address &+ size > self.codeLow
+            return bus.pointee.needsAttention || ownCode ? 2 : 0
+        }
+        busType = ObjectIdentifier(Base.self)
+    }
+
+    /// The error a block's access threw, once: the run loop throws it as the instruction at
+    /// the PC would have, the block's instructions before it being done.
+    @inlinable func takeFault() -> (any Error)? {
+        guard let error = fault else { return nil }
+        fault = nil
+        return error
+    }
+
     /// Run the block at the processor's PC, whose first word is `opcode`, if there is one
-    /// of at most `limit` instructions. The result is how many it completed; 0 when there
-    /// was none and the caller runs the instruction itself.
-    @usableFromInline func run<Bus: M68KBus>(_ cpu: inout MC68040, opcode: UInt16, limit: Int, memory: inout Bus) -> Int {
+    /// of at most `limit` instructions; `executed` of the run's instructions are done. The
+    /// result is how many it completed; 0 when there was none (or its first instruction
+    /// must be left to the interpreter), and the caller runs the instruction itself. After
+    /// a run, `takeFault()` is the error an access threw, if any.
+    @inlinable func run<Base: M68KBus>(_ cpu: inout MC68040, opcode: UInt16, limit: Int, executed: Int,
+                                       memory: inout MC68040TranslatingBus<Base>) -> Int {
         #if arch(arm64)
         let pc = cpu.programCounter
         let supervisor = cpu.status & 0x2000 != 0
         let index = Int(pc >> 1) & ((1 << Self.slotBits) - 1)
         let slot = slots + index
         let stored = words + index * Self.longest
-        var fresh = slot.pointee.pc == pc && slot.pointee.supervisor == supervisor
-            && slot.pointee.generation == arena.generation && stored[0] == opcode
+        var fresh = slot.pointee.pc == pc && slot.pointee.supervisor == supervisor && stored[0] == opcode
         if fresh {
             // The rest of the words, read as the interpreter would fetch them.
-            for word in 1..<Int(slot.pointee.count) where (try? memory.readAlignedWord(at: pc &+ UInt32(word * 2))) != stored[word] {
+            for word in 1..<max(1, Int(slot.pointee.words)) where (try? memory.readAlignedWord(at: pc &+ UInt32(word * 2))) != stored[word] {
                 fresh = false
                 break
             }
         }
-        if !fresh { compile(slot, stored, pc: pc, supervisor: supervisor, opcode: opcode, memory: &memory) }
+        if !fresh {
+            // Words in the same 4 KB page only: reading ahead must not reach a page the
+            // interpreter would not have touched.
+            let room = min(Self.longest, Int(0x1000 - (pc & 0xFFF)) / 2)
+            var found: [UInt16] = []
+            var instructions = 0
+            gather: while found.count < room {
+                let address = pc &+ UInt32(found.count * 2)
+                let first: UInt16
+                if found.isEmpty { first = opcode } else if let word = try? memory.readAlignedWord(at: address) { first = word } else { break }
+                let length = Int(Self.lengths[Int(first)])
+                guard length > 0, found.count + length <= room else { break }
+                var instruction = [first]
+                for extra in 1..<max(1, length) {
+                    guard let word = try? memory.readAlignedWord(at: address &+ UInt32(extra * 2)) else { break gather }
+                    instruction.append(word)
+                }
+                found += instruction
+                instructions += 1
+            }
+            compile(slot, stored, pc: pc, supervisor: supervisor, words: found, instructions: instructions)
+        }
         let count = Int(slot.pointee.count)
         guard count >= 2, count <= limit, let entry = UnsafeRawPointer(bitPattern: slot.pointee.entry) else { return 0 }
+        if busType != ObjectIdentifier(Base.self) { bind(Base.self) }
+        executedBefore = executed
+        codeLow = pc
+        codeHigh = pc &+ UInt32(slot.pointee.words) * 2
         registers.load(from: cpu)
-        let done = Int(unsafeBitCast(entry, to: MC68040BlockCompiler.Entry.self)(registers.base))
+        let done = withUnsafeMutablePointer(to: &memory) { pointer -> Int in
+            bus = UnsafeMutableRawPointer(pointer)
+            defer { bus = nil }
+            return Int(unsafeBitCast(entry, to: Entry.self)(registers.base, Unmanaged.passUnretained(self).toOpaque()))
+        }
         registers.store(into: &cpu)
-        runs &+= 1
-        instructions &+= done
+        runCount &+= 1
+        instructionCount &+= done
         return done
         #else
         return 0
         #endif
     }
 
-    #if arch(arm64)
-    private func compile<Bus: M68KBus>(_ slot: UnsafeMutablePointer<Slot>, _ stored: UnsafeMutablePointer<UInt16>, pc: UInt32,
-                                       supervisor: Bool, opcode: UInt16, memory: inout Bus) {
-        // Words in the same 4 KB page only: reading ahead must not cross into a page the
-        // interpreter would not have touched.
-        let room = min(Self.longest, Int(0x1000 - (pc & 0xFFF)) / 2)
-        var opcodes = [opcode]
-        while opcodes.count < room, let word = try? memory.readAlignedWord(at: pc &+ UInt32(opcodes.count * 2)),
-              Self.compilable[Int(word)] {
-            opcodes.append(word)
-        }
+    @usableFromInline func compile(_ slot: UnsafeMutablePointer<Slot>, _ stored: UnsafeMutablePointer<UInt16>, pc: UInt32,
+                                   supervisor: Bool, words found: [UInt16], instructions: Int) {
+        #if arch(arm64)
         var entry: UInt = 0
-        if opcodes.count >= 2 {
-            let (code, count) = MC68040BlockCompiler.assemble(opcodes)
-            precondition(count == opcodes.count)
+        if instructions >= 2 {
+            let (code, count, used) = MC68040BlockCompiler.assemble(found, pc: pc)
+            precondition(count == instructions && used == found.count)
             entry = UInt(bitPattern: arena.install(code))
-            compiled &+= 1
+            if arena.generation != generation {
+                // The arena started over: every other block's code is gone.
+                generation = arena.generation
+                slots.update(repeating: Slot(), count: 1 << Self.slotBits)
+            }
+            compiledCount &+= 1
         }
-        for (index, word) in opcodes.enumerated() { stored[index] = word }
-        slot.pointee = Slot(pc: pc, supervisor: supervisor, count: UInt8(opcodes.count), generation: arena.generation, entry: entry)
+        for (index, word) in found.enumerated() { stored[index] = word }
+        slot.pointee = Slot(pc: pc, supervisor: supervisor, count: UInt8(instructions), words: UInt8(found.count), entry: entry)
+        #endif
     }
-    #endif
 }
