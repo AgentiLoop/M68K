@@ -110,30 +110,26 @@ enum MC68040BlockCompiler {
         }
         asm.bind(leave)
         var entry = ARM64Assembler(block: block)
-        if asm.callsHelper || loops {
-            entry.emit(0xA9BA_7BFD)                // stp x29, x30, [sp, #-96]!
-            entry.emit(0xA901_53F3)                // stp x19, x20, [sp, #16]
-            entry.emit(0xA902_5BF5)                // stp x21, x22, [sp, #32]
-            entry.emit(0xA903_63F7)                // stp x23, x24, [sp, #48]
-            entry.emit(0xA904_6BF9)                // stp x25, x26, [sp, #64]
-            entry.emit(0xA905_73FB)                // stp x27, x28, [sp, #80]
-            entry.movX(19, 0)
-            entry.movX(20, 1)
-            entry.movImm(26, 0)
-            entry.movImm(27, 0)
-            entry.subImm(28, 2, UInt32(count))
-            asm.emit(0xA945_73FB)                  // ldp x27, x28, [sp, #80]
-            asm.emit(0xA944_6BF9)                  // ldp x25, x26, [sp, #64]
-            asm.emit(0xA943_63F7)                  // ldp x23, x24, [sp, #48]
-            asm.emit(0xA942_5BF5)                  // ldp x21, x22, [sp, #32]
-            asm.emit(0xA941_53F3)                  // ldp x19, x20, [sp, #16]
-            asm.emit(0xA8C6_7BFD)                  // ldp x29, x30, [sp], #96
-        } else {
-            // A leaf: x7 keeps the caller's x19.
-            entry.movX(7, 19)
-            entry.movX(19, 0)
-            asm.movX(19, 7)
-        }
+        // Every block saves the callee-saved registers it may use (x19-x28): blocks without
+        // memory access use some of them too (w23 for an immediate, w25 for LEA/JMP), and a
+        // caller that runs blocks one after another keeps its own values there.
+        entry.emit(0xA9BA_7BFD)                // stp x29, x30, [sp, #-96]!
+        entry.emit(0xA901_53F3)                // stp x19, x20, [sp, #16]
+        entry.emit(0xA902_5BF5)                // stp x21, x22, [sp, #32]
+        entry.emit(0xA903_63F7)                // stp x23, x24, [sp, #48]
+        entry.emit(0xA904_6BF9)                // stp x25, x26, [sp, #64]
+        entry.emit(0xA905_73FB)                // stp x27, x28, [sp, #80]
+        entry.movX(19, 0)
+        entry.movX(20, 1)
+        entry.movImm(26, 0)
+        entry.movImm(27, 0)
+        entry.subImm(28, 2, UInt32(count))
+        asm.emit(0xA945_73FB)                  // ldp x27, x28, [sp, #80]
+        asm.emit(0xA944_6BF9)                  // ldp x25, x26, [sp, #64]
+        asm.emit(0xA943_63F7)                  // ldp x23, x24, [sp, #48]
+        asm.emit(0xA942_5BF5)                  // ldp x21, x22, [sp, #32]
+        asm.emit(0xA941_53F3)                  // ldp x19, x20, [sp, #16]
+        asm.emit(0xA8C6_7BFD)                  // ldp x29, x30, [sp], #96
         asm.ret()
         asm.resolve()
         return (entry.code + asm.code, count, used)

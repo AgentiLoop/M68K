@@ -86,3 +86,50 @@ private func mmuBus() -> TestBus {
     try cpu.step(memory: &bus)
     #expect(cpu.mmuStatusRegister == 0x800 && cpu.programCounter == 0x102)
 }
+
+#if arch(arm64)
+/// TestBus with a constant code version, so that compiled blocks are chained.
+private struct VersionedBus: M68KBus {
+    var inner: TestBus
+    mutating func readByte(at address: UInt32) throws -> UInt8 { try inner.readByte(at: address) }
+    mutating func readWord(at address: UInt32) throws -> UInt16 { try inner.readWord(at: address) }
+    mutating func longRead(at address: UInt32) throws -> UInt32 { try inner.longRead(at: address) }
+    mutating func writeByte(_ value: UInt8, at address: UInt32) throws { try inner.writeByte(value, at: address) }
+    mutating func writeWord(_ value: UInt16, at address: UInt32) throws { try inner.writeWord(value, at: address) }
+    mutating func writeLong(_ value: UInt32, at address: UInt32) throws { try inner.writeLong(value, at: address) }
+    mutating func codeVersion(at address: UInt32) -> UInt64? { 1 }
+}
+
+/// A compiled block whose first instruction stores into a write-protected page leaves it to
+/// the interpreter, which holds the store back (MC68040UM 8.4.6.5) and takes the access
+/// error, as without compiled code.
+@Test func mc68040CompiledStoreToAProtectedPageIsLeftToTheInterpreter() throws {
+    let blocks = try #require(MC68040BlockCache())
+    var bus = mmuBus()
+    put32(&bus, 0x0000_0001, 0x10400)          // identity page 0 (vectors)
+    put32(&bus, 0x0000_4001, 0x10400 + 4 * 4)  // and page 4 (the supervisor stack)
+    put32(&bus, 0x0000_8000, 0x08)
+    // At logical $1004 (physical $5004): MOVE.L D0,(A0); MOVEQ #1,D1; MOVEQ #2,D2; RTE
+    for (index, byte) in [0x20, 0x80, 0x72, 0x01, 0x74, 0x02, 0x4E, 0x73].enumerated() { bus.ram[0x5004 + index] = UInt8(byte) }
+    // Two processors, not copies of one: a copy shares the original's translation cache.
+    func processor() -> MC68040 {
+        var cpu = MC68040()
+        cpu.supervisorRootPointer = 0x10000
+        cpu.translationControlRegister = 0x8000
+        cpu.statusRegister = 0x2700
+        cpu.programCounter = 0x1004
+        cpu[address: 0] = 0x2000               // page 2: write-protected
+        cpu.interruptStackPointer = 0x5000
+        return cpu
+    }
+    var plain = processor(), compiled = processor()
+    var plainBus = VersionedBus(inner: bus), compiledBus = VersionedBus(inner: bus)
+    var done = 0, doneCompiled = 0
+    try plain.run(memory: &plainBus, instructions: 10, executed: &done)
+    try compiled.run(memory: &compiledBus, instructions: 10, executed: &doneCompiled, routines: NoHostRoutines(), blocks: blocks)
+    #expect(done == doneCompiled && compiled == plain && compiledBus.inner.ram == plainBus.inner.ram)
+    #expect(plain.programCounter == 0x8000)
+    // The block was compiled, and it did nothing: the interpreter made the store.
+    #expect(blocks.compiled == 1 && blocks.runs == 1 && blocks.instructions == 0)
+}
+#endif

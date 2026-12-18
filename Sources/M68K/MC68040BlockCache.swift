@@ -172,8 +172,37 @@ public final class MC68040BlockCache: @unchecked Sendable {
     @inlinable func run<Base: M68KBus>(_ cpu: inout MC68040, opcode: UInt16, limit: Int, executed: Int,
                                        memory: inout MC68040TranslatingBus<Base>) -> Int {
         #if arch(arm64)
-        let pc = cpu.programCounter
-        let supervisor = cpu.status & 0x2000 != 0
+        // Running the block at the next PC straight after this one (chaining, with the
+        // registers left in the block) was measured slower on a NeXTSTEP 3.3 start: 10.8 s
+        // against 10.4 s, since many blocks end where no block starts and the fetch and
+        // lookup made for the next one were then made again by the run loop.
+        guard let found = block(at: cpu.programCounter, opcode: opcode, supervisor: cpu.status & 0x2000 != 0,
+                                limit: limit, memory: &memory) else { return 0 }
+        if busType != ObjectIdentifier(Base.self) { bind(Base.self) }
+        executedBefore = executed
+        codeLow = found.low
+        codeHigh = found.high
+        registers.load(from: cpu)
+        let done = withUnsafeMutablePointer(to: &memory) { pointer -> Int in
+            bus = UnsafeMutableRawPointer(pointer)
+            defer { bus = nil }
+            return Int(unsafeBitCast(found.entry, to: Entry.self)(registers.base, Unmanaged.passUnretained(self).toOpaque(), UInt32(limit)))
+        }
+        registers.store(into: &cpu)
+        runCount &+= 1
+        instructionCount &+= done
+        return done
+        #else
+        return 0
+        #endif
+    }
+
+    /// The compiled block at `pc` (first word `opcode`), compiled or checked against memory
+    /// as needed, if it is at least two instructions and at most `limit`: its code and the
+    /// addresses of its words.
+    @inlinable func block<Base: M68KBus>(at pc: UInt32, opcode: UInt16, supervisor: Bool, limit: Int,
+                                         memory: inout MC68040TranslatingBus<Base>) -> (entry: UnsafeRawPointer, low: UInt32, high: UInt32)? {
+        #if arch(arm64)
         let index = Int(pc >> 1) & ((1 << Self.slotBits) - 1)
         let slot = slots + index
         let stored = words + index * Self.longest
@@ -221,23 +250,10 @@ public final class MC68040BlockCache: @unchecked Sendable {
         slot.pointee.version = version ?? 0
         slot.pointee.versioned = version != nil
         let count = Int(slot.pointee.count)
-        guard count >= 2, count <= limit, let entry = UnsafeRawPointer(bitPattern: slot.pointee.entry) else { return 0 }
-        if busType != ObjectIdentifier(Base.self) { bind(Base.self) }
-        executedBefore = executed
-        codeLow = pc
-        codeHigh = pc &+ UInt32(slot.pointee.words) * 2
-        registers.load(from: cpu)
-        let done = withUnsafeMutablePointer(to: &memory) { pointer -> Int in
-            bus = UnsafeMutableRawPointer(pointer)
-            defer { bus = nil }
-            return Int(unsafeBitCast(entry, to: Entry.self)(registers.base, Unmanaged.passUnretained(self).toOpaque(), UInt32(limit)))
-        }
-        registers.store(into: &cpu)
-        runCount &+= 1
-        instructionCount &+= done
-        return done
+        guard count >= 2, count <= limit, let entry = UnsafeRawPointer(bitPattern: slot.pointee.entry) else { return nil }
+        return (entry, pc, pc &+ UInt32(slot.pointee.words) * 2)
         #else
-        return 0
+        return nil
         #endif
     }
 

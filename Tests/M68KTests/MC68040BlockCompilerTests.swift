@@ -169,3 +169,39 @@ private func compare(_ program: [UInt16], arena: CodeArena, _ random: inout Rand
     #expect(MC68040BlockCompiler.assemble([0x7001, 0x2368, 0x0004], pc: origin).count == 1)
 }
 #endif
+
+#if arch(arm64)
+/// Compiled blocks keep the AAPCS64 callee-saved registers x19-x28 for their caller, also
+/// blocks that call nothing (LEA and JMP use w25, an immediate operand w23). A trampoline
+/// fills x19-x28 with known values, calls the block and answers which of them changed.
+@Test func compiledBlocksKeepTheCallersRegisters() throws {
+    let arena = try #require(CodeArena())
+    var t = ARM64Assembler(block: 0)
+    t.emit(0xA9BA_7BFD); t.emit(0xA901_53F3); t.emit(0xA902_5BF5) // stp x29,x30 / x19,x20 / x21,x22
+    t.emit(0xA903_63F7); t.emit(0xA904_6BF9); t.emit(0xA905_73FB) // x23,x24 / x25,x26 / x27,x28
+    for register in UInt32(19)...28 { t.movImm(register, 0x5A00 | register) }
+    t.emit(0xD63F_0060)                                            // blr x3
+    t.movImm(0, 0)
+    for register in UInt32(19)...28 {
+        t.movImm(9, 0x5A00 | register)
+        t.cmpReg(register, 9)
+        t.cset(10, ARM64Assembler.ne)
+        t.orrLsl(0, 0, 10, register)
+    }
+    t.emit(0xA945_73FB); t.emit(0xA944_6BF9); t.emit(0xA943_63F7)
+    t.emit(0xA942_5BF5); t.emit(0xA941_53F3); t.emit(0xA8C6_7BFD)
+    t.ret()
+    t.resolve()
+    let trampoline = unsafeBitCast(arena.install(t.code),
+        to: (@convention(c) (UnsafeMutableRawPointer, UnsafeMutableRawPointer?, UInt32, UnsafeRawPointer) -> UInt32).self)
+    // LEA 4(A0),A1; JMP (A1) / ADD.L #5,D0 twice / MOVEQ, LSL / ORI.W #1,D2; LEA $1000.W,A3
+    for words: [UInt16] in [[0x43E8, 0x0004, 0x4ED1], [0xD0BC, 0, 5, 0xD0BC, 0, 5], [0x7001, 0xE388],
+                            [0x0042, 0x0001, 0x47F8, 0x1000]] {
+        let (code, count, _) = MC68040BlockCompiler.assemble(words, pc: 0x1000)
+        #expect(count >= 2)
+        let block = MC68040RegisterBlock()
+        let changed = trampoline(block.base, nil, 64, arena.install(code))
+        #expect(changed == 0, "\(words.map { String($0, radix: 16) }): \(String(changed, radix: 2))")
+    }
+}
+#endif
