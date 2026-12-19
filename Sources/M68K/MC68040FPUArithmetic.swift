@@ -239,16 +239,19 @@ extension MC68040.FPRegister {
         if value.significand >> 63 == 0 { return sign | fraction }
         return sign | UInt64(value.biasedExponent - 16383 + bias) << fractionBits | (fraction & ((1 << fractionBits) - 1))
     }
-    /// FMOVECR constants, from the tables Motorola's FPSP uses for the 68040 (smovecr.sa):
-    /// biased exponent, significand rounded toward zero, and whether the constant is exact
-    /// (0) or its discarded part lies below (1) or above (2) half a unit in the last place.
-    /// Offsets without an entry give +0.0. The FPSP tables treat log10(e) as exact.
+    /// FMOVECR constants. The offsets and what they name are MC68881/MC68882 User's Manual
+    /// FMOVECR ($0B log10(2), $0C e, $0D log2(e), $0E log10(e), $30 ln(2), $31 ln(10), $32 1,
+    /// $33 to $3F 10 to the 1, 2, 4 ... 4096; $00 is pi); the manual
+    /// gives no digits, so each entry is computed from its definition to 1,200 digits: biased
+    /// exponent, the 64-bit significand rounded toward zero, and whether the constant is exact
+    /// (0) or the discarded part lies below (1) or above (2) half a unit in the last place.
+    /// Offsets without an entry give +0.0.
     static let romConstants: [Int: (UInt16, UInt64, Int)] = [
         0x00: (0x4000, 0xC90F_DAA2_2168_C234, 2), // pi
-        0x0B: (0x3FFD, 0x9A20_9A84_FBCF_F798, 1), // log10(2)
-        0x0C: (0x4000, 0xADF8_5458_A2BB_4A9A, 1), // e
+        0x0B: (0x3FFD, 0x9A20_9A84_FBCF_F798, 2), // log10(2)
+        0x0C: (0x4000, 0xADF8_5458_A2BB_4A9A, 2), // e
         0x0D: (0x3FFF, 0xB8AA_3B29_5C17_F0BB, 2), // log2(e)
-        0x0E: (0x3FFD, 0xDE5B_D8A9_3728_7195, 0), // log10(e)
+        0x0E: (0x3FFD, 0xDE5B_D8A9_3728_7195, 1), // log10(e)
         0x30: (0x3FFE, 0xB172_17F7_D1CF_79AB, 2), // ln(2)
         0x31: (0x4000, 0x935D_8DDD_AAA8_AC16, 2), // ln(10)
         0x32: (0x3FFF, 0x8000_0000_0000_0000, 0), // 1
@@ -263,7 +266,7 @@ extension MC68040.FPRegister {
         0x3B: (0x4351, 0xAA7E_EBFB_9DF9_DE8D, 2), // 10^256
         0x3C: (0x46A3, 0xE319_A0AE_A60E_91C6, 2), // 10^512
         0x3D: (0x4D48, 0xC976_7586_8175_0C17, 1), // 10^1024
-        0x3E: (0x5A92, 0x9E8B_3B5D_C53D_5DE5, 1), // 10^2048
+        0x3E: (0x5A92, 0x9E8B_3B5D_C53D_5DE4, 2), // 10^2048
         0x3F: (0x7525, 0xC460_5202_8A20_979A, 2), // 10^4096
     ]
 

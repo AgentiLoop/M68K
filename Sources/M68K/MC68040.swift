@@ -136,7 +136,8 @@ public struct MC68040: Equatable, Sendable {
     }
 
     /// CACR enable bits only (MC68040UM 4.2); cache storage/timing is not modelled.
-    /// As an MC68030 the bits kept are WA, DBE, FD, ED, IBE, FI and EI; as an MC68020, F and
+    /// As an MC68030 the bits kept are WA (13), DBE (12), FD (9), ED (8), IBE (4), FI (1) and
+    /// EI (0); the clear bits (CD, CED, CI, CEI) read as zero (MC68030UM 6.3.1). As an MC68020, F and
     /// E. The clear bits read as zero. System software tells the models apart by these.
     @inlinable public var cacheControlRegister: UInt32 {
         get { cacheControl }

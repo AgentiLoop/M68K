@@ -37,6 +37,8 @@ extension MC68040 {
                     let value = try read(target, size: 4, memory: &memory)
                     switch control {
                     case 0: floatingPointControl = value & 0xFFFF
+                    // FPSR: bits 31-28 are not defined and accrued exception bits 2-0 are not
+                    // used (MC68881/MC68882 User's Manual 2.3).
                     case 1: floatingPointStatus = value & 0x0FFF_FFF8
                     default: floatingPointInstructionAddress = value
                     }
