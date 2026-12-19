@@ -98,7 +98,7 @@ private func run020(_ words: [UInt16], coprocessor: M68KFloatingPointCoprocessor
         let frame = 0x7FFC - size
         #expect(cpu[address: 7] == UInt32(frame) && get32(bus, frame) == header)
         #expect(get32(bus, frame + 4) == 0x0000_FFFF && get32(bus, frame + 8) == 0)
-        #expect(get32(bus, frame + size - 4) == 0x7800_0000) // BIU flags: no exception pending
+        #expect(get32(bus, frame + size - 4) == 0x7C00_FFFF) // BIU flags: nothing pending (MC68881UM 6.4.2.2)
         cpu.floatingPointControl = 0x30
         try cpu.step(memory: &bus)
         #expect(cpu[address: 7] == 0x7FFC && cpu.floatingPointControl == 0x30) // idle: state kept

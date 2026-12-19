@@ -65,10 +65,15 @@ extension MC68040 {
 
     /// FSAVE and FRESTORE with an MC68881 or MC68882: a null frame (4 bytes) while the
     /// coprocessor is in its reset state, otherwise an idle frame of version $1F, 28 bytes
-    /// for the MC68881 and 60 for the MC68882. The idle frame is as MAME's m68kfpu.cpp
-    /// (perform_fsave) writes the MC68881's: a zero command word and $FFFF, a zero operand,
-    /// and in the last long the BIU flags $78000000, where bit 27 says that no exception is
-    /// pending. The MC68882's frame is given the same ends around its longer middle. A frame
+    /// for the MC68881 and 60 for the MC68882 (M68000PRM, FSAVE). The idle frame's fields are
+    /// those of MC68881/MC68882 User's Manual 6.4.2.2 and Figures 6-4 to 6-6: the format
+    /// word, a command/condition word with the reserved word $FFFF, the 12-byte exceptional
+    /// operand, the operand register image and the BIU flags. Nothing is pending, so the
+    /// command/condition and operand images are zero, no operand byte is marked valid, and
+    /// the BIU flags have bits 30-28 set (no instruction or operand access pending), bit 27
+    /// set (no exception pending), bit 26 set (no operand transfer to memory pending), bit
+    /// 31 clear (no protocol violation) and, as the manual says of the undefined bits, the
+    /// low 16 bits set: $7C00FFFF. The MC68882's 32 bytes of internal registers are zero. A frame
     /// of another version or size is a format error (vector 14); a busy frame is not
     /// supported and throws, as the 68040's pending-operation frames do.
     @usableFromInline mutating func coprocessorSaveRestore<Bus: M68KBus>(_ opcode: UInt16, instructionAddress: UInt32, memory: inout Bus) throws {
@@ -119,7 +124,7 @@ extension MC68040 {
                 for offset in stride(from: 8, to: size - 4, by: 4) {
                     try Self.writeOperandLong(0, at: address &+ UInt32(offset), memory: &memory)
                 }
-                try Self.writeOperandLong(0x7800_0000, at: address &+ UInt32(size - 4), memory: &memory)
+                try Self.writeOperandLong(0x7C00_FFFF, at: address &+ UInt32(size - 4), memory: &memory)
             }
         }
         programCounter = cursor

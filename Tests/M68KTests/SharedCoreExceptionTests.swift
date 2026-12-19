@@ -48,7 +48,7 @@ private func get32(_ bus: TestBus, _ address: Int) -> UInt32 {
     let frame = 0x8000 - 92
     #expect(cpu.programCounter == 0x2000 && cpu[address: 7] == UInt32(frame))
     #expect(get32(bus, frame + 2) == 0x1001 && get16(bus, frame + 6) == 0xB00C)
-    #expect(get16(bus, frame + 10) == 0x0066 && get32(bus, frame + 16) == 0x1001)
+    #expect(get16(bus, frame + 10) == 0x2000 && get32(bus, frame + 16) == 0x1001)
     cpu.programCounter = 0x1001
     cpu.stopsOnAddressError = true
     #expect(throws: CPUError.addressError(address: 0x1001, isWrite: false)) { try cpu.step(memory: &bus) }

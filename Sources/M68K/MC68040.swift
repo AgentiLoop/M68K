@@ -511,9 +511,12 @@ public struct MC68040: Equatable, Sendable {
     /// host: the illegal instruction or line F exception for an unassigned opcode, the address
     /// error exception for an odd instruction address; see `stopsOnIllegalInstruction` and
     /// `stopsOnAddressError`. Neither is followed by a trace exception. The address error of
-    /// an MC68020/MC68030 has the bus-fault frame (as MAME's m68ki_exception_address_error
-    /// stacks it), with a read of the program space in its SSW; that of the 68040 a format
-    /// $2 frame whose address field is the odd address less one. Any other error is rethrown,
+    /// an MC68020/MC68030 has a bus-fault frame (MC68030UM 8.1.3: vector 3, "a short or long
+    /// bus fault stack frame"; the long one is written). Its SSW is that of an instruction
+    /// stream fault (8.2.1): the fault bits FC and FB clear, the rerun bit RC set (RB set too
+    /// when the pipe holds both stages; one stage is assumed) and the data cycle half zero.
+    /// The 68040 has a format $2 frame holding the address of the instruction and the odd
+    /// address with A0 cleared (MC68040UM 8.2.2). Any other error is rethrown,
     /// and so is an address error whose own vector is odd.
     @usableFromInline mutating func takeInstructionFault<Bus: M68KBus>(_ error: any Error, memory: inout Bus) throws {
         var next = self
@@ -524,7 +527,7 @@ public struct MC68040: Equatable, Sendable {
             if model == .mc68040 {
                 try next.enterFormat2Exception(vector: 3, savedPC: programCounter, instructionAddress: address & ~1, memory: &memory)
             } else {
-                let statusWord: UInt16 = 0x0040 | 0x0020 | (status & 0x2000 == 0 ? 2 : 6)
+                let statusWord: UInt16 = 0x2000
                 try next.enterLongFaultFrame(vector: 3, pc: programCounter, statusWord: statusWord, address: address, memory: &memory)
             }
             // A handler at an odd address is an address error inside the processing of an

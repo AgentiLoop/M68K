@@ -137,7 +137,7 @@
             let mode = Int((opcode >> 3) & 7), register = Int(opcode & 7)
             if mode == 1 {
                 // FDBcc Dn,<label>: as DBcc, with the displacement counted from its own
-                // address (MAME m68kfpu.cpp fdbcc).
+                // address ("the address of the displacement word", M68000PRM, FDBcc).
                 let displacement = MC68040.signExtend(try memory.readAlignedWord(at: base &+ 2))
                 next.programCounter = base &+ 4
                 if !(try next.floatingPointConditionHolds(Int(predicate))) {
