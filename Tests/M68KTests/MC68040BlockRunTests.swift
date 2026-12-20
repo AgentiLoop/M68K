@@ -198,6 +198,63 @@ func runWithCompiledBlocksMatchesTheInterpreter(chaining: Bool) throws {
     #expect(blocks.runs > 1_000 && blocks.instructions >= 2 * blocks.runs)
 }
 
+/// A bit field instruction with an immediate offset and width (any of them, BFFFO too, which
+/// stays with the interpreter) on Dn or memory through (An), (d16,An), (d8,An,Xn), absolute or
+/// the PC; now and then one with a register offset or width (not compiled either).
+private func bitFieldInstruction(_ random: inout Random) -> [UInt16] {
+    let operation = random.below(8)
+    let modes: [(Int, Int?)] = [(0, nil), (2, nil), (5, nil), (6, nil), (7, 0), (7, 1), (7, 2), (7, 3)]
+    let (mode, fixed) = modes[random.below(modes.count)]
+    let register = fixed ?? random.below(8)
+    var fieldWord = UInt16(random.below(8) << 12 | random.below(32) << 6 | random.below(32))
+    if random.below(10) == 0 { fieldWord |= [0x0800, 0x0020][random.below(2)] }
+    var words = [UInt16(0xE8C0 | operation << 8 | mode << 3 | register), fieldWord]
+    switch (mode, register) {
+    case (5, _), (7, 0), (7, 2): words.append(UInt16(truncatingIfNeeded: [0, 2, 0x7FFE, -2, 1, 0x40][random.below(6)]))
+    case (6, _), (7, 3): words.append(UInt16(random.below(8) << 12 | random.below(2) << 11 | random.below(256)))
+    case (7, 1): words += [0x0012, UInt16(random.below(0x1_0000))]
+    default: break
+    }
+    return words
+}
+
+/// Bit field instructions among register instructions, against the interpreter.
+@Test func bitFieldsInBlocksMatchTheInterpreter() throws {
+    let blocks = try #require(MC68040BlockCache())
+    blocks.chaining = true
+    var random = Random(state: 0x6804_0B1F)
+    for trial in 0..<300 {
+        var words: [UInt16] = []
+        while words.count < 0x2F0 {
+            words += random.below(2) == 0 ? bitFieldInstruction(&random) : [registerOpcodes[random.below(registerOpcodes.count)]]
+        }
+        var (plain, plainBus) = start(words + [0x60FE], &random)
+        var compiled = plain, compiledBus = plainBus
+        var total = 0
+        while total < 500 {
+            let batch = 1 + random.below(40)
+            var done = 0, doneCompiled = 0
+            var thrown: String?, errorCompiled: String?
+            do { try plain.run(memory: &plainBus, instructions: batch, executed: &done) } catch { thrown = "\(error)" }
+            do {
+                try compiled.run(memory: &compiledBus, instructions: batch, executed: &doneCompiled,
+                                 routines: NoHostRoutines(), blocks: blocks)
+            } catch { errorCompiled = "\(error)" }
+            #expect(thrown == errorCompiled && done == doneCompiled, "trial \(trial) after \(total)")
+            #expect(plainBus.needsAttention == compiledBus.needsAttention)
+            plainBus.needsAttention = false
+            compiledBus.needsAttention = false
+            guard thrown == nil, errorCompiled == nil, done == doneCompiled, compiled == plain else { break }
+            total += done
+        }
+        #expect(compiled == plain, "trial \(trial)")
+        #expect(compiledBus.written == plainBus.written, "trial \(trial)")
+        #expect(compiledBus.log == plainBus.log, "trial \(trial)")
+    }
+    // Memory fields at the hole or the device end blocks early: runs average under two instructions.
+    #expect(blocks.runs > 1_000 && blocks.instructions > blocks.runs)
+}
+
 @Test func aRewrittenBlockIsCompiledAgain() throws {
     let blocks = try #require(MC68040BlockCache())
     var bus = TestBus()
@@ -405,7 +462,7 @@ func movemMatchesTheInterpreter(addresses: [UInt32]) throws {
     [0x7005, 0x4E7B, 0x0801, 0x7203],          // MOVEQ; MOVEC D0,VBR; MOVEQ
     [0x7005, 0x4E43, 0x7203],                  // MOVEQ; TRAP #3; MOVEQ
     [0x7005, 0x4E72, 0x2700, 0x7203],          // MOVEQ; STOP #$2700; MOVEQ
-    [0x7005, 0xE9C0, 0x0108, 0x7203],          // MOVEQ; BFEXTU D0{4:8},D0; MOVEQ
+    [0x7005, 0xEDC0, 0x0108, 0x7203],          // MOVEQ; BFFFO D0{4:8},D0; MOVEQ
     [0x7005, 0x4AFC, 0x7203],                  // MOVEQ; ILLEGAL; MOVEQ
 ])
 func blocksHandUncompiledInstructionsToTheInterpreter(words: [UInt16]) throws {

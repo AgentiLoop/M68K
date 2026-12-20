@@ -100,7 +100,9 @@ enum MC68040BlockCompiler {
             guard let consumed = emit(Array(words[used..<min(used + 12, words.count)]), index: count, pc: address, start: pc, &asm, &exits) else {
                 asm.rollBack(to: point)
                 exits.removeSubrange(exitCount...)
-                if interpreting && count > 0 {
+                // An instruction cut off by the end of the words it was given is left for the
+                // block that starts at it, which has all its words, rather than interpreted.
+                if interpreting && count > 0 && !cutOff(words, at: used) {
                     asm.movImm(8, address)
                     asm.str(8, block, MC68040RegisterBlock.pcOffset)
                     asm.movX(0, 20)
@@ -163,6 +165,17 @@ enum MC68040BlockCompiler {
         asm.ret()
         asm.resolve()
         return (entry.code + asm.code, count, used)
+    }
+
+    /// Whether the instruction at `words[used]` would compile with more words than `words`
+    /// has after it (the rest taken as zero): it was cut off rather than not compiled.
+    private static func cutOff(_ words: [UInt16], at used: Int) -> Bool {
+        let left = words.count - used
+        guard left < 12 else { return false }
+        var scratch = ARM64Assembler(block: block)
+        var exits: [Exit] = []
+        let padded = Array(words[used...]) + [UInt16](repeating: 0, count: 12 - left)
+        return emit(padded, index: 0, pc: 0, start: 1, &scratch, &exits) != nil
     }
 
     /// Set the PC, report `count` instructions of this pass (and those of earlier passes,
@@ -489,6 +502,9 @@ enum MC68040BlockCompiler {
             // ROL, ROR, ROXL, ROXR #1-8,Dn and every shift or rotate by a count in Dn
             emitShiftLoop(op, &asm)
             return 1
+
+        case 0xE where op & 0xF8C0 == 0xE8C0: // BFTST, BFEXTU, BFCHG, BFEXTS, BFCLR, BFSET, BFINS
+            return emitBitField(words, index: index, pc: pc, &asm, &exits)
 
         case 0x0 where mode >= 2 && (op & 0xFF00 == 0x0800 || op & 0xF100 == 0x0100):
             return emitBitInMemory(words, index: index, pc: pc, &asm, &exits)
@@ -1161,6 +1177,93 @@ enum MC68040BlockCompiler {
         if mode == 3 || mode == 4 { asm.str(24, block, a(register)) }
         mergeCCR(&asm, 25, mask: 4)
         stopIfAsked(&asm, &exits, index: index, pc: pc, used: used)
+        return used
+    }
+
+    /// BFTST, BFEXTU, BFCHG, BFEXTS, BFCLR, BFSET and BFINS with an immediate offset and width,
+    /// as the interpreter's `bitField` does them. In Dn the field is taken with the register
+    /// rotated left by the offset. In memory ((An), (d16,An), (d8,An,Xn), absolute, and
+    /// PC-relative for BFTST/BFEXTU/BFEXTS) it is read a byte at a time from the byte holding
+    /// its first bit, into x24, and written back the same way; Dn and the condition codes
+    /// (kept in w25) are set once the accesses are done.
+    private static func emitBitField(_ words: [UInt16], index: Int, pc: UInt32,
+                                     _ asm: inout ARM64Assembler, _ exits: inout [Exit]) -> Int? {
+        let op = Int(words[0])
+        let operation = (op >> 8) & 7, mode = (op >> 3) & 7, register = op & 7
+        let modifies = operation == 2 || operation == 4 || operation == 6 || operation == 7
+        guard operation != 5, words.count > 1, words[1] & 0x0820 == 0 else { return nil }
+        let word = Int(words[1])
+        let offset = (word >> 6) & 31, width = word & 31 == 0 ? 32 : word & 31
+        let dn = (word >> 12) & 7
+        let mask: UInt32 = width == 32 ? .max : (1 << UInt32(width)) - 1
+        var used = 2
+        var bytes = 0, place = 0
+        if mode == 0 {
+            asm.ldr(8, block, d(register))
+            if offset != 0 { asm.emit(0x1380_0000 | 8 << 16 | UInt32(32 - offset) << 10 | 8 << 5 | 8) } // ror w8, w8, #(32 - offset)
+            if width == 32 { asm.movReg(10, 8) } else { asm.lsrImm(10, 8, UInt32(32 - width)) }
+        } else {
+            guard mode == 2 || mode == 5 || mode == 6 || (mode == 7 && register <= (modifies ? 1 : 3)),
+                  controlAddress(words, &used, mode: mode, register: register, pc: pc, into: 21, &asm) else { return nil }
+            bytes = (offset & 7 + width + 7) / 8
+            place = bytes * 8 - offset & 7 - width
+            if offset >> 3 != 0 { asm.addImm(21, 21, UInt32(offset >> 3)) }
+            asm.movImm(24, 0)
+            for byte in 0..<bytes {
+                if byte > 0 { asm.addImm(21, 21, 1) }
+                load(&asm, &exits, index: index, pc: pc, size: 1)
+                asm.emit(0xAA00_0000 | 24 << 16 | 8 << 10 | 23 << 5 | 24)   // orr x24, x23, x24, lsl #8
+            }
+            asm.emit(0xD340_0000 | UInt32(place) << 16 | UInt32(place + width - 1) << 10 | 24 << 5 | 10) // ubfx x10, x24
+        }
+        // N and Z of the field, or for BFINS of the value inserted (w11).
+        var flagged: UInt32 = 10
+        if operation == 7 {
+            asm.ldr(11, block, d(dn))
+            if width < 32 { asm.movImm(9, mask); asm.andReg(11, 11, 9) }
+            flagged = 11
+        }
+        if width == 32 { tst(&asm, flagged) } else { asm.lslImm(17, flagged, UInt32(32 - width)); tst(&asm, 17) }
+        asm.cset(12, ARM64Assembler.mi)
+        asm.cset(13, ARM64Assembler.eq)
+        asm.lslImm(25, 12, 3)
+        asm.orrLsl(25, 25, 13, 2)
+        switch operation {
+        case 2: asm.movImm(9, mask); asm.eorReg(11, 10, 9)
+        case 4: asm.movImm(11, 0)
+        case 6: asm.movImm(11, mask)
+        default: break
+        }
+        if modifies {
+            if mode == 0 {
+                // bfi w8, w11, #(32 - width), #width; then back by the offset
+                asm.emit(0x3300_0000 | UInt32(width % 32) << 16 | UInt32(width - 1) << 10 | 11 << 5 | 8)
+                if offset != 0 { asm.emit(0x1380_0000 | 8 << 16 | UInt32(offset) << 10 | 8 << 5 | 8) } // ror w8, w8, #offset
+                asm.str(8, block, d(register))
+            } else {
+                // bfi x24, x11, #place, #width
+                asm.emit(0xB340_0000 | UInt32((64 - place) % 64) << 16 | UInt32(width - 1) << 10 | 11 << 5 | 24)
+                if bytes > 1 { asm.subImm(22, 21, UInt32(bytes - 1)) } else { asm.movReg(22, 21) }
+                for byte in 0..<bytes {
+                    let shift = UInt32((bytes - 1 - byte) * 8)
+                    if byte > 0 { asm.addImm(22, 22, 1) }
+                    asm.emit(0xD340_0000 | shift << 16 | (shift + 7) << 10 | 24 << 5 | 23) // ubfx x23, x24, #shift, #8
+                    store(&asm, &exits, index: index, pc: pc, size: 1)
+                }
+            }
+        } else if operation == 1 {
+            asm.str(10, block, d(dn))
+        } else if operation == 3 {
+            if width < 32 {
+                asm.lslImm(9, 10, UInt32(32 - width))
+                asm.emit(0x1300_7C00 | UInt32(32 - width) << 16 | 9 << 5 | 9) // asr w9, w9, #(32 - width)
+                asm.str(9, block, d(dn))
+            } else {
+                asm.str(10, block, d(dn))
+            }
+        }
+        mergeCCR(&asm, 25, mask: 0x0F)
+        if mode != 0 { stopIfAsked(&asm, &exits, index: index, pc: pc, used: used) }
         return used
     }
 

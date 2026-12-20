@@ -474,7 +474,9 @@ public final class MC68040BlockCache: @unchecked Sendable {
             // index word, say) ends the block before it.
             let (code, count, used) = MC68040BlockCompiler.assemble(found, pc: pc, interpreting: true, directAccess: directMemoryAccess)
             instructions = count
-            found = Array(found.prefix(used))
+            // Nothing compiled still keeps the first word: the slot then knows this address
+            // has nothing worth compiling, instead of trying again on every visit.
+            found = Array(found.prefix(max(used, 1)))
             if count >= 1 { entry = UInt(bitPattern: arena.install(code)) }
         }
         if entry != 0 {
