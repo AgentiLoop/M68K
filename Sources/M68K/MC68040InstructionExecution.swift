@@ -10,8 +10,8 @@
         // word on 020/030. Extensions still come from the original instruction stream.
         // The 040 acknowledges too, but always takes the illegal-instruction exception.
         if opcode & 0xFFF8 == 0x4848 {
-            let replacement = memory.acknowledgeBreakpoint(cpu.model == .mc68040 ? 0 : UInt8(opcode & 7))
-            if cpu.model != .mc68040, let replacement {
+            let replacement = memory.acknowledgeBreakpoint(cpu.isMC68040Class ? 0 : UInt8(opcode & 7))
+            if !cpu.isMC68040Class, let replacement {
                 guard replacement & 0xFFF8 != 0x4848 else {
                     throw MC68040.ExecutionError.recursiveBreakpointNotImplemented
                 }
@@ -24,7 +24,16 @@
         next.instructionException = 0
         // One table load and an indexed jump: `decodeClass` holds the patterns, in the order
         // that decides between overlapping ones.
-        switch cpu.decoder.table[Int(opcode)] {
+        var group = cpu.decoder.table[Int(opcode)]
+        if group == 51 {
+            // MC68060: instructions that may take an MC68060 exception instead of running.
+            guard let decided = try next.mc68060Gate(opcode, instructionAddress: cpu.programCounter, memory: &memory) else {
+                next.tracePending = cpu.traces(opcode, base: base, after: next)
+                return
+            }
+            group = decided
+        }
+        switch group {
         // Most frequent instructions first: guarded cases are tested in order, and none of
         // the cases below matches these opcodes, so the order does not change decoding.
         case 0:
@@ -180,6 +189,10 @@
             floatingBranchTaken = try next.floatingPointConditionHolds(Int(opcode & 0x1F))
             if floatingBranchTaken { next.programCounter = base &+ displacement }
         case 9:
+            if cpu.model == .mc68060 {
+                try next.mc68060SaveRestore(opcode, instructionAddress: cpu.programCounter, memory: &memory)
+                break
+            }
             // MC68040UM 9.7.1: four-byte null/idle frames, supervisor only.
             let restore = opcode & 0x40 != 0
             let mode = Int((opcode >> 3) & 7), register = Int(opcode & 7)
@@ -477,6 +490,10 @@
             } else if opcode == 0x4E70 {
                 memory.resetDevices()
             } else if opcode == 0x4E73 {
+                if cpu.model == .mc68060 {
+                    try next.mc68060ReturnFromException(instructionAddress: cpu.programCounter, memory: &memory)
+                    break
+                }
                 if cpu.model != .mc68040 {
                     try next.returnFromException(instructionAddress: cpu.programCounter, memory: &memory)
                     break
@@ -510,6 +527,10 @@
             // MOVEC subset: CACR, TC, TTRs and the existing stack/vector registers.
             if cpu.status & 0x2000 == 0 {
                 try next.enterShortException(vector: 8, savedPC: cpu.programCounter, memory: &memory)
+                break
+            }
+            if cpu.model == .mc68060 {
+                try next.mc68060MoveControl(opcode, instructionAddress: cpu.programCounter, memory: &memory)
                 break
             }
             if cpu.model != .mc68040 {
@@ -573,7 +594,7 @@
                 try next.enterShortException(vector: 8, savedPC: cpu.programCounter, memory: &memory)
             }
         case 32...38:
-            try MC68040IntegerInstructions.execute(cpu, opcode: opcode, group: cpu.decoder.table[Int(opcode)],
+            try MC68040IntegerInstructions.execute(cpu, opcode: opcode, group: group,
                                                   base: base, into: &next, memory: &memory)
         case 40: // Line 1111 emulator: no coprocessor answers (vector 11). MC68020/MC68030 only.
             try next.enterShortException(vector: 11, savedPC: cpu.programCounter, memory: &memory)
@@ -602,6 +623,10 @@
             try next.moveSpace(opcode, instructionAddress: cpu.programCounter, memory: &memory)
         case 48:
             try next.moduleCallReturn(opcode, instructionAddress: cpu.programCounter, memory: &memory)
+        case 49:
+            try next.mc68060LoadPhysicalAddress(opcode, instructionAddress: cpu.programCounter, memory: &memory)
+        case 50:
+            try next.mc68060LowPowerStop(opcode, instructionAddress: cpu.programCounter, memory: &memory)
         default:
             throw CPUError.unsupportedInstruction(opcode: opcode, address: cpu.programCounter)
         }

@@ -196,6 +196,28 @@ and the CALLM/RTM configurations noted above. A double bus fault halts a real pr
 thrown to the host: a bus error while a bus-error frame is written, and an
 address error whose own vector is odd.
 
+### MC68060
+
+`MC68060` runs the `MC68040` core as a superset of the 68040, larger than the real chip, so
+it can replace an `MC68040` in a machine: every 68040 register and instruction is kept
+(MSP/ISP with M and the throwaway frame, T1 and T0, MOVEC of MMUSR, PTEST, the format $7
+access error frame and the 68040 FSAVE frames), and the MC68060's additions are on top:
+
+- MOVEC of BUSCR ($008) and PCR ($808); PCR reads $0430xx00 (MC68060) or $0431xx00
+  (`MC68060(hasFloatingPointUnit: false)`, MC68LC060/EC060), with EDEBUG, DFP and ESS writable.
+- CACR keeps EDC, NAD, ESB, DPI, FOC, EBC, EIC, NAI and FIC; TC keeps NAD–DUI (stored only).
+- PLPAR/PLPAW (An) and LPSTOP #data; PCR.DFP gives the floating-point disabled exception.
+- RTE also accepts format $4; FRESTORE also accepts the MC68060's 12-byte IDLE/EXCP frames.
+- `usesMC68060ExceptionFrames = true`: format $4 access error frames with the fault status
+  long word (restart model) and 12-byte FSAVE frames, as a real MC68060.
+- `takesUnimplementedInstructionExceptions = true`: the instructions the MC68060 leaves to
+  the M68060SP take vectors 61, 11 (format $2) and 60 instead of being executed here.
+
+References: Motorola M68060 User's Manual (NXP MC68060UM.pdf) and "Porting software from an
+MC68040 to an MC68060" (NXP MC68060RPT.pdf). `MC68060Tests.swift` includes a random
+comparison of single instructions on an `MC68040` and an `MC68060` from the same state.
+Compiled blocks (`MC68040BlockCache`) are not offered for the MC68060 yet.
+
 ### Host routines (since 1.4.0)
 
 `run(memory:instructions:executed:routines:)` offers every instruction it reads

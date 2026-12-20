@@ -305,6 +305,80 @@ public struct MC68040TranslatingBus<Base: M68KBus>: M68KBus {
         return oldPrivilege
     }
 
+    /// PLPAR/PLPAW (MC68060UM 4.7.3, D-23): a transparent translation register hit or TC.E
+    /// clear leaves the address as it is; otherwise the tables of the requested space are
+    /// searched as for a read or a write, history bits included, and a fault is thrown as the
+    /// access would throw it.
+    @inlinable public mutating func loadPhysicalAddress(_ address: UInt32, write: Bool, supervisor: Bool) throws -> UInt32? {
+        let previousPrivilege = selectTranslation(supervisor: supervisor)
+        let previousFunctionCode = alternateFunctionCode
+        alternateFunctionCode = nil
+        defer {
+            alternateFunctionCode = previousFunctionCode
+            if let previousPrivilege { _ = selectTranslation(supervisor: previousPrivilege) }
+        }
+        return try translate(address, write: write)
+    }
+
+    /// The MC68060 fault status long word for an access error (MC68060UM 8.4.4.3, Figure
+    /// 8-6): RW (bits 24–23, 10 read, 01 write), TM (bits 18–16, user or supervisor data) and
+    /// the cause. A bus error (`translationSupervisor` nil) sets RE (bit 5) or WE (bit 4). A
+    /// translation fault is found again by reading, without changing, the descriptors: TTR
+    /// with WP (bits 3 and 7) for a write-protected transparent translation register, PTA (12)
+    /// for an invalid root descriptor, PTB (11) for an invalid pointer descriptor, IL (10) for
+    /// a second indirect descriptor, PF (9) for an invalid page descriptor, SP (8) for a user
+    /// access to a supervisor page, WP for a write-protected page, TWE (6) when a descriptor
+    /// read bus-errors. SIZE, TT (normal), IO and MA are zero: the access size and whether it
+    /// was an instruction fetch are not known here.
+    @usableFromInline mutating func mc68060FaultStatus(address: UInt32, write: Bool, user: Bool,
+                                                      translationSupervisor: Bool?) -> UInt32 {
+        let readWrite: UInt32 = write ? 0x0080_0000 : 0x0100_0000
+        let searchedSupervisor = translationSupervisor ?? !user
+        let transferModifier: UInt32 = (searchedSupervisor ? 5 : 1) << 16
+        guard let supervisorSpace = translationSupervisor else {
+            return readWrite | transferModifier | (write ? 0x10 : 0x20)
+        }
+        return readWrite | transferModifier | mc68060TranslationFaultCause(address, write: write, supervisor: supervisorSpace)
+    }
+
+    @usableFromInline mutating func mc68060TranslationFaultCause(_ address: UInt32, write: Bool, supervisor: Bool) -> UInt32 {
+        let transparentHit: UInt32 = 0x08, pointerA: UInt32 = 0x1000, pointerB: UInt32 = 0x0800
+        let indirectLevel: UInt32 = 0x0400, pageFault: UInt32 = 0x0200, supervisorProtect: UInt32 = 0x0100
+        let writeProtect: UInt32 = 0x0080, tableSearchBusError: UInt32 = 0x0040
+        for index in 0..<4 {
+            let register = transparentRegister(index)
+            guard register & 0x8000 != 0 else { continue }
+            let mask = (register >> 16) & 0xFF
+            guard (address >> 24) | mask == (register >> 24) | mask else { continue }
+            let field = (register >> 13) & 3
+            guard field >= 2 || (field == 1) == supervisor else { continue }
+            return transparentHit | (write && register & 4 != 0 ? writeProtect : 0)
+        }
+        let root = supervisor ? supervisorRoot : userRoot
+        do {
+            let rootDescriptor = try base.pointee.longRead(at: root &+ (address >> 25) * 4)
+            guard rootDescriptor & 2 != 0 else { return pointerA }
+            var writeProtected = rootDescriptor & 4 != 0
+            let pointerDescriptor = try base.pointee.longRead(at: (rootDescriptor & 0xFFFF_FE00) &+ ((address >> 18) & 0x7F) * 4)
+            guard pointerDescriptor & 2 != 0 else { return pointerB }
+            writeProtected = writeProtected || pointerDescriptor & 4 != 0
+            let pageTable = pointerDescriptor & (largePages ? 0xFFFF_FF80 : 0xFFFF_FF00)
+            let pageIndex = largePages ? (address >> 13) & 0x1F : (address >> 12) & 0x3F
+            var pageDescriptor = try base.pointee.longRead(at: pageTable &+ pageIndex * 4)
+            if pageDescriptor & 3 == 2 {
+                pageDescriptor = try base.pointee.longRead(at: pageDescriptor & 0xFFFF_FFFC)
+                if pageDescriptor & 3 == 2 { return indirectLevel }
+            }
+            guard pageDescriptor & 3 != 0 else { return pageFault }
+            if pageDescriptor & 0x80 != 0 && !supervisor { return supervisorProtect }
+            writeProtected = writeProtected || pageDescriptor & 4 != 0
+            if write && writeProtected { return writeProtect }
+            return 0
+        } catch {
+            return tableSearchBusError
+        }
+    }
+
     /// PTEST (MC68040UM 3.5): searches the TTRs and, with TC.E set, the tables of the
     /// requested privilege, reading descriptors from physical memory. Returns MMUSR:
     /// physical page | R (bit 0) on success, T (bit 1) for a TTR hit, B (bit 11) when the

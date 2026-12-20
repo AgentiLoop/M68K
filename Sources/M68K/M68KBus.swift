@@ -29,6 +29,11 @@ public protocol M68KBus {
     /// MC68040 PTEST hook: the MMU wrapper answers with an MMUSR value computed from
     /// physical memory; plain buses return nil.
     mutating func ptest(_ address: UInt32, write: Bool, supervisor: Bool) -> UInt32?
+    /// MC68060 PLPAR/PLPAW hook (MC68060UM 4.7.3): the MMU wrapper translates `address` in
+    /// the supervisor or user data space as a read or write would, setting the history bits
+    /// and throwing the translation fault an access would, and answers the physical address.
+    /// Plain buses return nil, and the address register is left as it was.
+    mutating func loadPhysicalAddress(_ address: UInt32, write: Bool, supervisor: Bool) throws -> UInt32?
     /// MC68030 PTEST and PLOAD hook: the MMU wrapper searches the translation tables for
     /// `address` in the address space of `functionCode`, through at most `levels` tables,
     /// and answers with an MMUSR value and the address of the last descriptor it read.
@@ -64,6 +69,7 @@ extension M68KBus {
     @inlinable public mutating func resetDevices() {}
     @inlinable public mutating func acknowledgeBreakpoint(_ number: UInt8) -> UInt16? { nil }
     @inlinable public mutating func ptest(_ address: UInt32, write: Bool, supervisor: Bool) -> UInt32? { nil }
+    @inlinable public mutating func loadPhysicalAddress(_ address: UInt32, write: Bool, supervisor: Bool) throws -> UInt32? { nil }
     @inlinable public mutating func searchTranslationTables(for address: UInt32, functionCode: UInt32, levels: Int,
                                                             write: Bool, updating: Bool) -> (status: UInt16, descriptor: UInt32)? { nil }
     @inlinable public mutating func selectFunctionCode(_ functionCode: UInt32) -> UInt32? {

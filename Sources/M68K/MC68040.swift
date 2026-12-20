@@ -76,10 +76,39 @@ public struct MC68040: Equatable, Sendable {
     /// so that the per-instruction copies of this value need no reference counting.
     @usableFromInline var translationCache = MC68040TranslationCache.Handle()
     @usableFromInline var decoder = Decoder.shared
-    /// The processor this value behaves as: `MC68040()` is a 68040; `MC68020` and `MC68030`
-    /// each hold a value set to theirs. The models share the integer core and differ in
-    /// control registers, exception frames, the F-line and memory management.
-    @usableFromInline enum Model: UInt8, Sendable { case mc68020, mc68030, mc68040 }
+    /// The processor this value behaves as: `MC68040()` is a 68040; `MC68020`, `MC68030` and
+    /// `MC68060` each hold a value set to theirs. The models share the integer core and differ
+    /// in control registers, exception frames, the F-line and memory management.
+    @usableFromInline enum Model: UInt8, Sendable { case mc68020, mc68030, mc68040, mc68060 }
+    /// True for the MC68040 and the MC68060, which share the 68040's MMU, MOVE16, CINV/CPUSH,
+    /// on-chip FPU and access-error restart model (MC68060UM 1.1, MC68060RPT section 5).
+    @inlinable var isMC68040Class: Bool { model.rawValue >= Model.mc68040.rawValue }
+    /// MC68060 processor configuration register (MC68060UM 3.2.2.5, Figure 3-5): the
+    /// identification $0430 (MC68060) or $0431 (MC68LC060/MC68EC060) in bits 31–16, the
+    /// revision number in bits 15–8, and EDEBUG (7), DFP (1) and ESS (0), the only bits MOVEC
+    /// can write. Unused by the other models.
+    @usableFromInline var processorConfiguration: UInt32 = 0x0430_0000
+    /// MC68060 bus control register (MC68060UM 7.4, Figure 7-5): L (31), SL (30), LE (29) and
+    /// SLE (28). Exceptions copy L and LE into SL and SLE and clear them. No bus lock is driven.
+    @usableFromInline var busControl: UInt32 = 0
+    /// MC68060 only. False (the default): the instructions the MC68060 leaves to Motorola's
+    /// M68060SP (MC68060UM 8.2.4 and Table 6-11) are executed by this core, as an MC68040
+    /// executes them, so 68040 software that knows nothing of the MC68060 runs unchanged.
+    /// True (hardware behaviour, for systems that install the M68060SP): they take the
+    /// unimplemented integer instruction exception (vector 61), the floating-point
+    /// unimplemented instruction exception (vector 11, format $2) or the unimplemented
+    /// effective address exception (vector 60).
+    @usableFromInline var takesUnimplementedInstructionExceptions = false
+    /// MC68060 only. False (the default): access errors take the 68040's format $7 frame
+    /// (with the 68040's held-back store), FSAVE writes the 68040's frames, and FRESTORE
+    /// takes 4-byte NULL frames, so 68040 handlers keep working. True: the MC68060's own
+    /// format $4 access error frame with the FSLW (MC68060UM 8.4.4) and its 12-byte FSAVE
+    /// frames (6.7). FRESTORE accepts both IDLE formats either way; RTE accepts formats
+    /// $0, $1, $2, $3, $4 and $7 either way.
+    @usableFromInline var usesMC68060ExceptionFrames = false
+    /// The 68040's restart model, in which a store whose translation faults is held back
+    /// until its instruction completes (MC68040UM 8.4.6.5). The MC68060 restarts instead.
+    @inlinable var defersFaultedStores: Bool { model == .mc68040 || (model == .mc68060 && !usesMC68060ExceptionFrames) }
     /// What answers the floating-point F-line: nothing (line F exception), an MC68881 or
     /// MC68882 coprocessor (they differ here in their FSAVE frames), or the 68040's own FPU.
     @usableFromInline enum FloatingPointUnit: UInt8, Sendable { case none, mc68881, mc68882, onChip }
@@ -130,18 +159,31 @@ public struct MC68040: Equatable, Sendable {
     }
 
     /// TC enable/page-size state (MC68040UM 3.1.2), not address translation.
+    /// As an MC68060, TC also keeps NAD, NAI, FOTC, FITC, DCO, DUO, DWO, DCI and DUI (bits
+    /// 13–1, MC68060RPT Figure 3); they are stored only.
     @inlinable public var translationControlRegister: UInt32 {
         get { translationControl }
-        set { translationControl = newValue & 0xC000; translationCache.cache.flush() }
+        set { translationControl = newValue & (model == .mc68060 ? 0xFFFE : 0xC000); translationCache.cache.flush() }
     }
 
     /// CACR enable bits only (MC68040UM 4.2); cache storage/timing is not modelled.
     /// As an MC68030 the bits kept are WA (13), DBE (12), FD (9), ED (8), IBE (4), FI (1) and
     /// EI (0); the clear bits (CD, CED, CI, CEI) read as zero (MC68030UM 6.3.1). As an MC68020, F and
-    /// E. The clear bits read as zero. System software tells the models apart by these.
+    /// E. As an MC68060, EDC, NAD, ESB, DPI, FOC, EBC, EIC, NAI and FIC; CABC and CUBC (bits 22
+    /// and 21) always read as zero (MC68060RPT section 5, Figure 3). The clear bits read as
+    /// zero. System software tells the models apart by these.
     @inlinable public var cacheControlRegister: UInt32 {
         get { cacheControl }
-        set { cacheControl = newValue & (model == .mc68040 ? 0x8000_8000 : model == .mc68030 ? 0x3313 : 0x0003) }
+        set {
+            let keptBits: UInt32
+            switch model {
+            case .mc68020: keptBits = 0x0003
+            case .mc68030: keptBits = 0x3313
+            case .mc68040: keptBits = 0x8000_8000
+            case .mc68060: keptBits = 0xF880_E000
+            }
+            cacheControl = newValue & keptBits
+        }
     }
 
     /// Deterministic host initialization, not hardware power-on register contents.
@@ -157,10 +199,14 @@ public struct MC68040: Equatable, Sendable {
         case .mc68020: decoder = floatingPoint ? .mc68020FloatingPoint : .mc68020
         case .mc68030: decoder = floatingPoint ? .mc68030FloatingPoint : .mc68030
         case .mc68040: decoder = .shared
+        case .mc68060:
+            decoder = .mc68060
+            if !floatingPoint { processorConfiguration = 0x0431_0000 }
         }
     }
 
-    /// Host/debugger access; retain T1, T0, S, M, interrupt mask and CCR only.
+    /// Host/debugger access; retain T1, T0, S, M, interrupt mask and CCR only. The MC68060
+    /// model keeps T0 too (a real MC68060 has only T), as a superset of the 68040.
     @inlinable public var statusRegister: UInt16 {
         get { status }
         set { status = newValue & 0xF71F }
@@ -173,7 +219,8 @@ public struct MC68040: Equatable, Sendable {
         @inline(__always) set { dataRegisters[index] = newValue }
     }
 
-    /// A7 selects USP in user mode, otherwise ISP (M clear) or MSP (M set).
+    /// A7 selects USP in user mode, otherwise ISP (M clear) or MSP (M set). The MC68060 model
+    /// keeps both, as the 68040 does, so that 68040 system software runs on it unchanged.
     @inlinable public subscript(address index: Int) -> UInt32 {
         @inline(__always) get {
             precondition((0..<8).contains(index))
@@ -202,6 +249,7 @@ public struct MC68040: Equatable, Sendable {
     /// Functional frame layout, not bus-cycle ordering or double-fault emulation.
     @inlinable mutating func enterShortException<Bus: M68KBus>(vector: UInt16, savedPC: UInt32, memory: inout Bus) throws {
         instructionException = vector
+        if model == .mc68060 { shadowBusLockForException() }
         let savedStatus = status
         // The frame and the vector belong to the supervisor's address space.
         if savedStatus & 0x2000 == 0 { _ = memory.selectTranslation(supervisor: true) }
@@ -219,6 +267,7 @@ public struct MC68040: Equatable, Sendable {
     @inlinable mutating func enterFormat2Exception<Bus: M68KBus>(vector: UInt16, savedPC: UInt32, instructionAddress: UInt32,
                                                                 memory: inout Bus) throws {
         instructionException = vector
+        if model == .mc68060 { shadowBusLockForException() }
         let savedStatus = status
         if savedStatus & 0x2000 == 0 { _ = memory.selectTranslation(supervisor: true) }
         status = (status | 0x2000) & ~0xC000
@@ -260,7 +309,7 @@ public struct MC68040: Equatable, Sendable {
         let instructionAddress = programCounter
         do {
             try translated(memory: &memory, supervisor: status & 0x2000 != 0) { cpu, bus in
-                bus.defersWriteFaults = cpu.model == .mc68040 && bus.enabled
+                bus.defersWriteFaults = cpu.defersFaultedStores && bus.enabled
                 try cpu.execute(memory: &bus)
                 if let pending = bus.pendingWrite { throw pending }
                 cpu.instructionException = 0
@@ -327,7 +376,7 @@ public struct MC68040: Equatable, Sendable {
                     let context = cpu.status & 0x2700
                     let epoch = bus.cache.epoch
                     let fast = FastPath.shared.table
-                    let defers = cpu.model == .mc68040 && bus.enabled
+                    let defers = cpu.defersFaultedStores && bus.enabled
                     bus.defersWriteFaults = defers
                     while true {
                         instructionAddress = cpu.programCounter
@@ -452,7 +501,13 @@ public struct MC68040: Equatable, Sendable {
                                                           pendingWrite: MC68040PendingWrite? = nil) throws {
         let user = status & 0x2000 == 0
         try translated(memory: &memory, supervisor: true) { cpu, bus in
-            if cpu.model != .mc68040 {
+            if cpu.model == .mc68060 && cpu.usesMC68060ExceptionFrames {
+                let faultStatus = bus.mc68060FaultStatus(address: address, write: write, user: user,
+                                                         translationSupervisor: translationSupervisor)
+                try cpu.enterMC68060AccessFault(address: address, pc: pc, faultStatus: faultStatus, memory: &bus)
+                return
+            }
+            if !cpu.isMC68040Class {
                 // SSW: DF (bit 8), RW (bit 6) for reads, SIZE byte (01), FC user/supervisor data.
                 let ssw: UInt16 = 0x0100 | (write ? 0 : 0x0040) | 0x0010 | (user ? 1 : 5)
                 try cpu.enterLongFaultFrame(vector: 2, pc: pc, statusWord: ssw, address: address, memory: &bus)
@@ -525,7 +580,7 @@ public struct MC68040: Equatable, Sendable {
         case CPUError.unsupportedInstruction(let opcode, _) where !stopsOnIllegalInstruction:
             try next.enterShortException(vector: opcode >= 0xF000 ? 11 : 4, savedPC: programCounter, memory: &memory)
         case CPUError.addressError(let address, _) where !stopsOnAddressError:
-            if model == .mc68040 {
+            if isMC68040Class {
                 try next.enterFormat2Exception(vector: 3, savedPC: programCounter, instructionAddress: address & ~1, memory: &memory)
             } else {
                 let statusWord: UInt16 = 0x2000
@@ -646,7 +701,7 @@ public struct MC68040: Equatable, Sendable {
         let vector = next.instructionException
         if vector != 0 { return (32...47).contains(vector) || (5...7).contains(vector) }
         if mode & 0x8000 != 0 { return true }
-        if model == .mc68040 {
+        if isMC68040Class {
             // MC68040UM 8.2.6: FBcc traces when taken, even to fall-through;
             // FDBcc always traces, including a true predicate or expired counter.
             if (0xF280...0xF2FF).contains(opcode) { return floatingBranchTaken }
@@ -1080,6 +1135,13 @@ public struct MC68040: Equatable, Sendable {
         cacheControl = 0
         if model == .mc68030 { translationControl &= 0x7FFF_FFFF } // The MC68030's E is bit 31.
         else { translationControl &= 0x4000 } // Reset clears E but preserves P (MC68040UM 3.1.2).
+        if model == .mc68060 {
+            // MC68060UM 7.4 and 3.2.2.5: reset clears BUSCR and PCR's EDEBUG, DFP and ESS. The
+            // MC68060's own TC bits (13–1) are cleared too (MC68060RPT section 5).
+            translationControl &= 0xC000
+            busControl = 0
+            processorConfiguration &= 0xFFFF_FF00
+        }
         // External reset disables all TTRs (MC68040UM 3.6.1).
         instructionTranslation0 &= ~0x8000
         instructionTranslation1 &= ~0x8000

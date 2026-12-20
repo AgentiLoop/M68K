@@ -95,6 +95,32 @@
             }
             table = UnsafePointer(storage)
         }
+
+        @usableFromInline static let mc68060 = Decoder(mc68060Table: ())
+        /// The MC68060 table: the 68040's, every 68040 instruction kept (PTEST included, which a
+        /// real MC68060 lacks), with PLPAR/PLPAW added (49, MC68060UM D-24: $F5C8+An and
+        /// $F588+An) and LPSTOP (50, $F800 $01C0 #data, MC68060UM D-20). The instructions whose
+        /// execution depends on MC68060 state, the floating-point ones (PCR.DFP, the MC68LC060)
+        /// and those the MC68060 leaves to its software package (MOVEP, CHK2/CMP2, CAS/CAS2,
+        /// MULx.L/DIVx.L), go to 51, `MC68040.mc68060Gate`, which decides before they run as
+        /// on the 68040.
+        init(mc68060Table: Void) {
+            let storage = UnsafeMutablePointer<UInt8>.allocate(capacity: 65_536)
+            storage.initialize(from: Self.shared.table, count: 65_536)
+            for opcode in 0...0xFFFF {
+                switch storage[opcode] {
+                case 6, 7, 8, 9, 13, 45, 46: storage[opcode] = 51
+                default: break
+                }
+            }
+            for opcode in 0x4C00...0x4C7F where storage[opcode] == 32 { storage[opcode] = 51 }
+            for register in 0..<8 {
+                storage[0xF588 + register] = 49
+                storage[0xF5C8 + register] = 49
+            }
+            storage[0xF800] = 50
+            table = UnsafePointer(storage)
+        }
         @inlinable static func == (lhs: Decoder, rhs: Decoder) -> Bool { true }
     }
 

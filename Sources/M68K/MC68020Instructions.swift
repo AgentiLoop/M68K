@@ -238,7 +238,7 @@ extension MC68040 {
                 try write(self[data: Int((second >> 6) & 7)], to: .memory(address2), size: size, memory: &memory)
             } else {
                 // MC68040UM p. 7-26: failed CAS2 writes back the second read operand.
-                if model == .mc68040 {
+                if isMC68040Class {
                     try write(value2, to: .memory(address2), size: size, memory: &memory)
                 }
                 try write(value2, to: .data(Int(second & 7)), size: size, memory: &memory)
@@ -256,7 +256,7 @@ extension MC68040 {
                 try write(self[data: Int((word >> 6) & 7)], to: ea, size: size, memory: &memory)
             } else {
                 // MC68040UM p. 7-26: failed CAS still terminates with a write transfer.
-                if model == .mc68040 { try write(value, to: ea, size: size, memory: &memory) }
+                if isMC68040Class { try write(value, to: ea, size: size, memory: &memory) }
                 try write(value, to: .data(Int(word & 7)), size: size, memory: &memory)
             }
         }
