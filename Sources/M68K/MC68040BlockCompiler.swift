@@ -355,10 +355,12 @@ enum MC68040BlockCompiler {
         asm.bind(done)
     }
 
-    private static func loadThroughHelper(_ asm: inout ARM64Assembler, _ exits: inout [Exit], index: Int, pc: UInt32, size: Int) {
+    /// With `alternate`, the helper makes the access in the space SFC names (MOVES).
+    private static func loadThroughHelper(_ asm: inout ARM64Assembler, _ exits: inout [Exit], index: Int, pc: UInt32, size: Int,
+                                          alternate: Bool = false) {
         asm.movX(0, 20)
         asm.movReg(1, 21)
-        asm.movImm(2, UInt32(size) | UInt32(index) << 8)
+        asm.movImm(2, UInt32(size) | (alternate ? 8 : 0) | UInt32(index) << 8)
         asm.emit(0x0B1B_2042)                      // add w2, w2, w27, lsl #8
         asm.ldrX(16, block, MC68040RegisterBlock.helperOffset + loadHelper * 8)
         asm.blr(16)
@@ -411,11 +413,13 @@ enum MC68040BlockCompiler {
         asm.bind(done)
     }
 
-    private static func storeThroughHelper(_ asm: inout ARM64Assembler, _ exits: inout [Exit], index: Int, pc: UInt32, size: Int) {
+    /// With `alternate`, the helper makes the access in the space DFC names (MOVES).
+    private static func storeThroughHelper(_ asm: inout ARM64Assembler, _ exits: inout [Exit], index: Int, pc: UInt32, size: Int,
+                                           alternate: Bool = false) {
         asm.movX(0, 20)
         asm.movReg(1, 22)
         asm.movReg(2, 23)
-        asm.movImm(3, UInt32(size) | UInt32(index) << 8)
+        asm.movImm(3, UInt32(size) | (alternate ? 8 : 0) | UInt32(index) << 8)
         asm.emit(0x0B1B_2063)                      // add w3, w3, w27, lsl #8
         asm.ldrX(16, block, MC68040RegisterBlock.helperOffset + storeHelper * 8)
         asm.blr(16)
@@ -508,6 +512,9 @@ enum MC68040BlockCompiler {
 
         case 0x0 where mode >= 2 && (op & 0xFF00 == 0x0800 || op & 0xF100 == 0x0100):
             return emitBitInMemory(words, index: index, pc: pc, &asm, &exits)
+
+        case 0x0 where op & 0xFF00 == 0x0E00 && sizeField != 3: // MOVES
+            return emitMoves(words, index: index, pc: pc, &asm, &exits)
 
         case 0x0 where mode == 0 && (op & 0xFF00 == 0x0800 || op & 0xF100 == 0x0100):
             // BTST, BCHG, BCLR, BSET on Dn, the bit number (mod 32) immediate or in a register
@@ -1264,6 +1271,58 @@ enum MC68040BlockCompiler {
         }
         mergeCCR(&asm, 25, mask: 0x0F)
         if mode != 0 { stopIfAsked(&asm, &exits, index: index, pc: pc, used: used) }
+        return used
+    }
+
+    /// MOVES Rn,<ea> and MOVES <ea>,Rn ((An), (An)+, -(An), (d16,An), (d8,An,Xn), absolute), as
+    /// the interpreter's `moveSpace`: in user mode the block leaves before it (privilege
+    /// violation). The address is worked out in the current space (memory indirection
+    /// included), (An)+/-(An) updating An before the access, so that a store of that same An
+    /// stores the updated value; the access itself goes through the helper in the space DFC
+    /// or SFC names. A load into An is sign-extended and written after the update.
+    private static func emitMoves(_ words: [UInt16], index: Int, pc: UInt32,
+                                  _ asm: inout ARM64Assembler, _ exits: inout [Exit]) -> Int? {
+        let op = Int(words[0])
+        let mode = (op >> 3) & 7, register = op & 7
+        let size = 1 << ((op >> 6) & 3)
+        guard words.count > 1, (2...6).contains(mode) || (mode == 7 && register <= 1) else { return nil }
+        let word = Int(words[1])
+        let general = (word >> 12) & 7, toAddress = word & 0x8000 != 0, store = word & 0x0800 != 0
+        var used = 2
+        leaveUnlessSupervisor(&asm, &exits, index: index, pc: pc)
+        let step = UInt32(size == 1 && register == 7 ? 2 : size)
+        switch mode {
+        case 3:
+            asm.ldr(24, block, a(register))
+            asm.movReg(21, 24)
+            asm.addImm(24, 24, step)
+        case 4:
+            asm.ldr(24, block, a(register))
+            asm.subImm(24, 24, step)
+            asm.movReg(21, 24)
+        default:
+            guard controlAddress(words, &used, mode: mode, register: register, pc: pc, into: 21, &asm,
+                                 canIndirect: true, indirect: { load(&$0, &exits, index: index, pc: pc, size: 4) })
+            else { return nil }
+        }
+        let updates = mode == 3 || mode == 4
+        if store {
+            if toAddress && updates && general == register { asm.movReg(23, 24) }
+            else { asm.ldr(23, block, toAddress ? a(general) : d(general)) }
+            asm.movReg(22, 21)
+            storeThroughHelper(&asm, &exits, index: index, pc: pc, size: size, alternate: true)
+            if updates { asm.str(24, block, a(register)) }
+        } else {
+            loadThroughHelper(&asm, &exits, index: index, pc: pc, size: size, alternate: true)
+            if updates { asm.str(24, block, a(register)) }
+            if toAddress {
+                if size == 1 { asm.sxtb(23, 23) } else if size == 2 { asm.sxth(23, 23) }
+                asm.str(23, block, a(general))
+            } else {
+                storeData(&asm, 23, general, size: size)
+            }
+        }
+        stopIfAsked(&asm, &exits, index: index, pc: pc, used: used)
         return used
     }
 

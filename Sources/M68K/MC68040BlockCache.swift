@@ -162,6 +162,10 @@ public final class MC68040BlockCache: @unchecked Sendable {
         loader = { [unowned(unsafe) self] address, info in
             let bus = self.bus.unsafelyUnwrapped.assumingMemoryBound(to: Bus.self)
             bus.pointee.runProgress(self.executedBefore + Int(info >> 8))
+            // MOVES: the access in the space SFC names, the current one restored after it.
+            let alternate = info & 8 != 0
+            let saved = alternate ? bus.pointee.selectFunctionCode(self.processor.unsafelyUnwrapped.pointee.sourceFunctionCode) : nil
+            defer { if let saved { _ = bus.pointee.selectFunctionCode(saved) } }
             do {
                 let value: UInt32
                 switch info & 7 {
@@ -169,7 +173,7 @@ public final class MC68040BlockCache: @unchecked Sendable {
                 case 2: value = UInt32(try MC68040.readOperandWord(at: address, memory: &bus.pointee))
                 default: value = try MC68040.readOperandLong(at: address, memory: &bus.pointee)
                 }
-                if self.directBase != nil { self.fillDirect(bus, address: address, write: false) }
+                if self.directBase != nil && !alternate { self.fillDirect(bus, address: address, write: false) }
                 return UInt64(value) | (bus.pointee.needsAttention ? 1 << 33 : 0)
             } catch {
                 self.fault = error
@@ -183,6 +187,9 @@ public final class MC68040BlockCache: @unchecked Sendable {
             bus.pointee.defersWriteFaults = false
             defer { bus.pointee.defersWriteFaults = defers }
             let size = info & 7
+            let alternate = info & 8 != 0
+            let saved = alternate ? bus.pointee.selectFunctionCode(self.processor.unsafelyUnwrapped.pointee.destinationFunctionCode) : nil
+            defer { if let saved { _ = bus.pointee.selectFunctionCode(saved) } }
             do {
                 switch size {
                 case 1: try bus.pointee.writeByte(UInt8(truncatingIfNeeded: value), at: address)
@@ -196,7 +203,7 @@ public final class MC68040BlockCache: @unchecked Sendable {
                 return 1
             }
             let ownCode = address < self.codeHigh && address &+ size > self.codeLow
-            if self.directBase != nil && !ownCode { self.fillDirect(bus, address: address, write: true) }
+            if self.directBase != nil && !ownCode && !alternate { self.fillDirect(bus, address: address, write: true) }
             return bus.pointee.needsAttention || ownCode ? 2 : 0
         }
         interpreter = { [unowned(unsafe) self] index in

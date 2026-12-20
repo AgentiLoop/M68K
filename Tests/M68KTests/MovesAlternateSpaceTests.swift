@@ -103,3 +103,51 @@ func mc68040MovesFunctionCodeMapping(functionCode: UInt32, running: Bool) throws
         }
     }
 }
+
+#if arch(arm64)
+/// MOVES in a compiled block against the interpreter, with translation on: every function
+/// code, size and direction, through (A0), (A0)+ and -(A0) (A0 itself the register moved),
+/// (d16,A0) and (xxx).L, into and out of D0 and A0. -(A0) reaches page 0, which the user
+/// tables leave invalid: an access error in the space the function code names.
+@Test(arguments: Array(UInt32(0)...7))
+func movesInCompiledBlocksMatchTheInterpreter(functionCode: UInt32) throws {
+    let blocks = try #require(MC68040BlockCache())
+    let modes: [[UInt16]] = [[0x10], [0x18], [0x20], [0x28, 0x0004], [0x39, 0x0000, 0x1008]]
+    for size in [1, 2, 4] {
+        for store in [false, true] {
+            for general: UInt16 in [0x0000, 0x8000] {
+                for mode in modes {
+                    // Two fixtures: a copy of a processor shares its translation cache.
+                    var (plain, plainBus) = try movesSpaceFixture()
+                    var (compiled, compiledBus) = try movesSpaceFixture()
+                    let sizeField: UInt16 = size == 1 ? 0 : size == 2 ? 0x40 : 0x80
+                    let program = [UInt16(0x2210), 0x0E00 | sizeField | mode[0], general | (store ? 0x0800 : 0)]
+                        + mode.dropFirst() + [0x2410, 0x7001]
+                    for (i, word) in program.enumerated() {
+                        try plainBus.writeWord(word, at: 0x8100 + UInt32(i * 2))
+                        try compiledBus.writeWord(word, at: 0x8100 + UInt32(i * 2))
+                    }
+                    for cpu in [\MC68040.sourceFunctionCode, \MC68040.destinationFunctionCode] {
+                        plain[keyPath: cpu] = functionCode
+                        compiled[keyPath: cpu] = functionCode
+                    }
+                    plain[data: 0] = 0xCAFE_BABE
+                    compiled[data: 0] = 0xCAFE_BABE
+                    var done = 0, doneCompiled = 0
+                    var thrown: String?, thrownCompiled: String?
+                    do { try plain.run(memory: &plainBus, instructions: 4, executed: &done) } catch { thrown = "\(error)" }
+                    do {
+                        try compiled.run(memory: &compiledBus, instructions: 4, executed: &doneCompiled,
+                                         routines: NoHostRoutines(), blocks: blocks)
+                    } catch { thrownCompiled = "\(error)" }
+                    let what = "fc \(functionCode) size \(size) store \(store) \(general) \(mode)"
+                    #expect(thrown == thrownCompiled && done == doneCompiled, "\(what)")
+                    #expect(compiled == plain, "\(what)")
+                    #expect(compiledBus.ram == plainBus.ram, "\(what)")
+                }
+            }
+        }
+    }
+    #expect(blocks.instructions > 0 && blocks.interpreted == 0)
+}
+#endif
