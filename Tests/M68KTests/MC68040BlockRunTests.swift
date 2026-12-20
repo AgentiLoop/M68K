@@ -772,7 +772,15 @@ func translatedBlocksMatchTheInterpreter(chaining: Bool, direct: Bool) throws {
         }
         for vector in 0..<256 { long(0x1000 + UInt32(random.below(words.count - 8)) * 2, at: vector * 4) }
         // Roots at $8000 (user) and $8400 (supervisor), pointer tables 512 bytes on, page tables at $9000.
-        let data = (0..<16).map { _ in (kind: random.below(5), page: UInt32(0x12_0000 + random.below(32) * 0x1000)) }
+        // 4 KB or 8 KB pages (NeXTSTEP's), now and then TT0 over the low 16 MB for user, supervisor
+        // or both accesses, write-protected or not.
+        let large = random.below(2) == 0
+        let shift = large ? 13 : 12, pages = large ? 32 : 64, firstData = large ? 0x10 : 0x20
+        let transparent: UInt32 = random.below(3) == 0
+            ? [0x8000, 0xA000, 0xC000][random.below(3)] | (random.below(3) == 0 ? 0x0004 : 0) : 0
+        let data = (0..<16).map { _ in
+            (kind: random.below(5), page: UInt32(0x12_0000 + (large ? random.below(16) * 0x2000 : random.below(32) * 0x1000)))
+        }
         for (root, supervisor) in [(0x8000, false), (0x8400, true)] {
             for index in 0..<128 { long(0, at: root + index * 4); long(0, at: root + 0x200 + index * 4) }
             long(UInt32(root + 0x200) | 2, at: root)
@@ -780,14 +788,14 @@ func translatedBlocksMatchTheInterpreter(chaining: Bool, direct: Bool) throws {
             for (slot, pointer) in [0, 4, 0x16, 0x37].enumerated() {
                 let table = tables + slot * 0x100
                 long(UInt32(table) | 2, at: root + 0x200 + pointer * 4)
-                for page in 0..<64 {
-                    let logical = UInt32(pointer) << 18 | UInt32(page) << 12
+                for page in 0..<pages {
+                    let logical = UInt32(pointer) << 18 | UInt32(page) << UInt32(shift)
                     var descriptor: UInt32 = 0
                     switch pointer {
-                    case 0: descriptor = page < 8 ? logical | 1 : 0
-                    case 4 where (0x20..<0x30).contains(page):
+                    case 0: descriptor = logical < 0x8000 ? logical | 1 : 0
+                    case 4 where (firstData..<firstData + pages / 4).contains(page):
                         // Now and then the user tables see a data page differently.
-                        let entry = data[page - 0x20]
+                        let entry = data[page - firstData]
                         let kind = !supervisor && random.below(6) == 0 ? random.below(5) : entry.kind
                         descriptor = [entry.page | 1, entry.page | 1, entry.page | 5, entry.page | 0x81, 0][kind]
                     case 4: descriptor = 0
@@ -824,7 +832,9 @@ func translatedBlocksMatchTheInterpreter(chaining: Bool, direct: Bool) throws {
             cpu.destinationFunctionCode = codes.1
             cpu.userRootPointer = 0x8000
             cpu.supervisorRootPointer = 0x8400
-            cpu.translationControlRegister = 0x8000
+            cpu.translationControlRegister = large ? 0xC000 : 0x8000
+            cpu.dataTransparentTranslationRegister0 = transparent
+            cpu.instructionTransparentTranslationRegister0 = transparent & ~0x0004
             cpu.programCounter = 0x1000
             return cpu
         }
