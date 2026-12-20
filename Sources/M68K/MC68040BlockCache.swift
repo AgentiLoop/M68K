@@ -83,7 +83,12 @@ public final class MC68040BlockCache: @unchecked Sendable {
     /// While a block runs: the processor it runs for (the interpreter helper works on it).
     @exclusivity(unchecked) @usableFromInline var processor: UnsafeMutablePointer<MC68040>?
 
-    @usableFromInline var compiledCount = 0, runCount = 0, instructionCount = 0, interpretedCount = 0
+    @usableFromInline var compiledCount = 0, runCount = 0, instructionCount = 0, interpretedCount = 0, chainCount = 0
+    /// Whether a block goes straight on into the next compiled one (see `run`). Same result
+    /// either way; off is the reference, and what MC68040s without efficiency get.
+    public var chaining = false
+    /// Blocks entered straight from the block before them (chaining), without the run loop.
+    public var chained: Int { chainCount }
     /// Of `instructions`, those a block ran by calling the interpreter (not compiled).
     public var interpreted: Int { interpretedCount }
     /// Blocks compiled, runs of them and instructions they completed.
@@ -229,33 +234,73 @@ public final class MC68040BlockCache: @unchecked Sendable {
     /// result is how many it completed; 0 when there was none (or its first instruction
     /// must be left to the interpreter), and the caller runs the instruction itself. After
     /// a run, `takeFault()` is the error an access threw, if any.
-    @inlinable func run<Base: M68KBus>(_ cpu: inout MC68040, opcode: UInt16, limit: Int, executed: Int,
-                                       memory: inout MC68040TranslatingBus<Base>) -> Int {
+    ///
+    /// With `chaining`, a block that ends where another block is already compiled, on a page
+    /// unchanged since, goes straight on into it, the registers staying in the register block:
+    /// the run loop's fetch, checks and the copies of the registers are made once for the
+    /// chain. It chains only where the run loop would itself run that block next: no fault,
+    /// no device asking for attention, the same interrupt mask and privilege level, no trace,
+    /// not stopped, the same translation, room left in the limit and no host routine claiming
+    /// the next instruction. A miss costs a table compare: nothing is fetched or compiled.
+    @inlinable func run<Base: M68KBus, Routines: M68KHostRoutines>(_ cpu: inout MC68040, opcode: UInt16, limit: Int, executed: Int,
+                                                                  memory: inout MC68040TranslatingBus<Base>, routines: Routines,
+                                                                  chaining: Bool) -> Int {
         #if arch(arm64)
-        // Running the block at the next PC straight after this one (chaining, with the
-        // registers left in the block) was measured slower on a NeXTSTEP 3.3 start: 10.8 s
-        // against 10.4 s, since many blocks end where no block starts and the fetch and
-        // lookup made for the next one were then made again by the run loop.
-        guard let found = block(at: cpu.programCounter, opcode: opcode, supervisor: cpu.status & 0x2000 != 0,
+        guard var found = block(at: cpu.programCounter, opcode: opcode, supervisor: cpu.status & 0x2000 != 0,
                                 limit: limit, memory: &memory) else { return 0 }
         if busType != ObjectIdentifier(Base.self) { bind(Base.self) }
-        executedBefore = executed
-        codeLow = found.low
-        codeHigh = found.high
+        let context = cpu.status & 0x2700
+        let epoch = memory.cache.epoch
         registers.load(from: cpu)
-        let done = withUnsafeMutablePointer(to: &cpu) { processorPointer in withUnsafeMutablePointer(to: &memory) { pointer -> Int in
+        var total = 0
+        withUnsafeMutablePointer(to: &cpu) { processorPointer in withUnsafeMutablePointer(to: &memory) { pointer in
             processor = processorPointer
             defer { processor = nil }
             bus = UnsafeMutableRawPointer(pointer)
             defer { bus = nil }
-            return Int(unsafeBitCast(found.entry, to: Entry.self)(registers.base, Unmanaged.passUnretained(self).toOpaque(), UInt32(limit)))
+            while true {
+                executedBefore = executed + total
+                codeLow = found.low
+                codeHigh = found.high
+                let done = Int(unsafeBitCast(found.entry, to: Entry.self)(registers.base, Unmanaged.passUnretained(self).toOpaque(),
+                                                                          UInt32(limit - total)))
+                total += done
+                runCount &+= 1
+                guard chaining, done > 0, total < limit, fault == nil, !pointer.pointee.needsAttention,
+                      pointer.pointee.cache.epoch == epoch else { break }
+                let status = registers.status
+                let cpu = processorPointer
+                guard status & 0x2700 == context, status & 0xC000 == 0, !cpu.pointee.stopped, !cpu.pointee.tracePending,
+                      cpu.pointee.mayRunCompiledBlocks,
+                      let next = compiledBlock(at: registers.programCounter, supervisor: status & 0x2000 != 0, memory: &pointer.pointee),
+                      !routines.claims(next.opcode) else { break }
+                found = (next.entry, next.low, next.high)
+                chainCount &+= 1
+            }
         } }
         registers.store(into: &cpu)
-        runCount &+= 1
-        instructionCount &+= done
-        return done
+        instructionCount &+= total
+        return total
         #else
         return 0
+        #endif
+    }
+
+    /// The block already compiled at `pc`, when its page has not changed since its words last
+    /// matched memory: no fetch, no compiling. Nil otherwise (the run loop then decides).
+    @inlinable func compiledBlock<Base: M68KBus>(at pc: UInt32, supervisor: Bool, memory: inout MC68040TranslatingBus<Base>)
+        -> (entry: UnsafeRawPointer, low: UInt32, high: UInt32, opcode: UInt16)? {
+        #if arch(arm64)
+        var index = Int((pc >> 1) ^ ((pc >> 19) &* 0x2F1B) ^ (supervisor ? 0x15555 : 0)) & ((1 << Self.slotBits) - 1)
+        if slots[index].pc != pc || slots[index].supervisor != supervisor { index ^= 1 }
+        let slot = slots + index
+        guard slot.pointee.pc == pc, slot.pointee.supervisor == supervisor, slot.pointee.versioned, slot.pointee.count >= 1,
+              let entry = UnsafeRawPointer(bitPattern: slot.pointee.entry),
+              let physical = try? memory.translate(pc, write: false), physical >> 12 == slot.pointee.codePage,
+              memory.base.pointee.codeVersion(at: physical) == slot.pointee.version else { return nil }
+        return (entry, pc, pc &+ UInt32(slot.pointee.words) * 2, words[index * Self.longest])
+        #else
+        return nil
         #endif
     }
 

@@ -153,6 +153,22 @@ public struct MC68060: Equatable, Sendable {
                                                                                  executed: inout Int, routines: Routines) throws {
         try core.run(memory: &memory, instructions: count, executed: &executed, routines: routines)
     }
+    /// `run`, also running the instructions `blocks` has compiled as host code, while the
+    /// MC68060 behaves as an MC68040 (FPU enabled, `takesUnimplementedInstructionExceptions`
+    /// off); otherwise the blocks are left aside and every instruction is interpreted.
+    @inlinable public mutating func run<Bus: M68KBus, Routines: M68KHostRoutines>(memory: inout Bus, instructions count: Int,
+                                                                                 executed: inout Int, routines: Routines,
+                                                                                 blocks: MC68040BlockCache?) throws {
+        try core.run(memory: &memory, instructions: count, executed: &executed, routines: routines, blocks: blocks)
+    }
+    /// The `MC68040` value this processor runs on, for code written against `MC68040` (a
+    /// machine's processor wrapper, host routines, debuggers). It remains an MC68060: its
+    /// `step`, `run` and MOVEC behave as this type's, so a machine can hold an MC68060 where it
+    /// held an MC68040 and change nothing else.
+    @inlinable public var mc68040Core: MC68040 {
+        get { core }
+        set { core = newValue }
+    }
     /// Presents an interrupt, autovectored or with the device's `vector`; see `MC68040.interrupt`.
     @discardableResult
     @inlinable public mutating func interrupt<Bus: M68KBus>(level: Int, vector: UInt8? = nil, memory: inout Bus) throws -> Bool {

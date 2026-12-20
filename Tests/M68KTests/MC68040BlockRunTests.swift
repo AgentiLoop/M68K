@@ -159,8 +159,11 @@ private func start(_ words: [UInt16], _ random: inout Random) -> (MC68040, Mirro
     return (cpu, bus)
 }
 
-@Test func runWithCompiledBlocksMatchesTheInterpreter() throws {
+/// With chaining (each block going straight on into the next compiled one) and without.
+@Test(arguments: [false, true])
+func runWithCompiledBlocksMatchesTheInterpreter(chaining: Bool) throws {
     let blocks = try #require(MC68040BlockCache())
+    blocks.chaining = chaining
     var random = Random(state: 0x6804_0003)
     var touched = 0, stops = 0
     for trial in 0..<300 {
@@ -276,6 +279,7 @@ func aLoopBackToTheBlockStartStaysCompiled(device: Bool) throws {
 @Test(arguments: [UInt32(0x0012_8000), 0x00DE_0400, 0x005A_0400])
 func callsAndReturnsMatchTheInterpreter(stack: UInt32) throws {
     let blocks = try #require(MC68040BlockCache())
+    blocks.chaining = true   // calls and returns end blocks: each goes on into the next
     // $1000 MOVEQ #3,D1; $1002 BSR.S $1010; $1004 JSR $1016.L; $100A JSR ($A,PC) = $1016;
     // $100E JMP (A0) with A0 = $1002, round again. $1010 ADDQ.L #1,D0; RTS. $1016 RTS.
     let words: [UInt16] = [0x7203, 0x610C, 0x4EB9, 0x0000, 0x1016, 0x4EBA, 0x000A, 0x4ED0,

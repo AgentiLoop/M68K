@@ -484,3 +484,28 @@ private func pagedMachine(_ program: [UInt16]) -> (MC68060, TestBus) {
     }
     #expect(compared > 2_000)
 }
+
+@Test func mc68060RunsCompiledBlocksAsTheMC68040Does() throws {
+    // MOVEQ #100,D0; loop: ADD.L D0,D1; MULU.L D0,D2:D3; SUBQ.L #1,D0; BNE loop; STOP #$2700
+    let program: [UInt16] = [0x7064, 0xD280, 0x4C00, 0x3402, 0x5380, 0x66F6, 0x4E72, 0x2700]
+    var (mc68060, bus060) = machine(program)
+    mc68060[data: 3] = 3
+    var mc68040 = MC68040()
+    mc68040.programCounter = UInt32(programAddress)
+    mc68040.interruptStackPointer = stackTop
+    mc68040[data: 3] = 3
+    var bus040 = bus060
+    let blocks040 = try #require(MC68040BlockCache()), blocks060 = try #require(MC68040BlockCache())
+    var executed = 0
+    try mc68040.run(memory: &bus040, instructions: 1_000, executed: &executed, routines: NoHostRoutines(), blocks: blocks040)
+    try mc68060.run(memory: &bus060, instructions: 1_000, executed: &executed, routines: NoHostRoutines(), blocks: blocks060)
+    #expect(mc68060.isStopped && mc68040.isStopped)
+    #expect((0..<8).allSatisfy { mc68060[data: $0] == mc68040[data: $0] })
+    #expect(mc68060[data: 1] == 5050)
+    // With the unimplemented-instruction exceptions on, MULU.L with a 64-bit product traps
+    // although blocks are offered.
+    (mc68060, bus060) = machine(program)
+    mc68060.takesUnimplementedInstructionExceptions = true
+    try mc68060.run(memory: &bus060, instructions: 3, executed: &executed, routines: NoHostRoutines(), blocks: blocks060)
+    #expect(mc68060.programCounter == handler(61))
+}

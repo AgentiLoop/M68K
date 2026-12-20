@@ -108,6 +108,17 @@ public struct MC68040: Equatable, Sendable {
     @usableFromInline var usesMC68060ExceptionFrames = false
     /// The 68040's restart model, in which a store whose translation faults is held back
     /// until its instruction completes (MC68040UM 8.4.6.5). The MC68060 restarts instead.
+    /// Whether compiled blocks may run: always on the other models, and on the MC68060 while
+    /// its instructions all run as on the 68040 (the FPU present and enabled, the
+    /// unimplemented-instruction exceptions off), which is what the block compiler assumes.
+    @inlinable var mayRunCompiledBlocks: Bool {
+        model != .mc68060
+            || (!takesUnimplementedInstructionExceptions && processorConfiguration & 2 == 0 && floatingPointUnit != .none)
+    }
+    /// The MC68060's processor configuration register when this value is an MC68060 core
+    /// (`MC68060.mc68040Core`), nil for the other models: how a machine holding an `MC68040`
+    /// tells which processor it has.
+    @inlinable public var mc68060ProcessorConfiguration: UInt32? { model == .mc68060 ? processorConfiguration : nil }
     @inlinable var defersFaultedStores: Bool { model == .mc68040 || (model == .mc68060 && !usesMC68060ExceptionFrames) }
     /// What answers the floating-point F-line: nothing (line F exception), an MC68881 or
     /// MC68882 coprocessor (they differ here in their FSAVE frames), or the 68040's own FPU.
@@ -412,8 +423,9 @@ public struct MC68040: Equatable, Sendable {
                                         continue
                                     }
                                 }
-                                if !storeFaulted, let blocks, MC68040BlockCache.compilable(opcode) {
-                                    let done = blocks.run(&cpu, opcode: opcode, limit: count - executed, executed: executed, memory: &bus)
+                                if !storeFaulted, let blocks, cpu.mayRunCompiledBlocks, MC68040BlockCache.compilable(opcode) {
+                                    let done = blocks.run(&cpu, opcode: opcode, limit: count - executed, executed: executed, memory: &bus,
+                                                         routines: routines, chaining: blocks.chaining)
                                     if let fault = blocks.takeFault() {
                                         // As the faulting instruction would have thrown it.
                                         executed += done

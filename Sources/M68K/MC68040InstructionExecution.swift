@@ -27,11 +27,15 @@
         var group = cpu.decoder.table[Int(opcode)]
         if group == 51 {
             // MC68060: instructions that may take an MC68060 exception instead of running.
+            // While it behaves as an MC68040 (the default) none does: take the 68040's group
+            // without the call.
+            if cpu.mayRunCompiledBlocks { group = MC68040Decoding.Decoder.shared.table[Int(opcode)] } else {
             guard let decided = try next.mc68060Gate(opcode, instructionAddress: cpu.programCounter, memory: &memory) else {
                 next.tracePending = cpu.traces(opcode, base: base, after: next)
                 return
             }
             group = decided
+            }
         }
         switch group {
         // Most frequent instructions first: guarded cases are tested in order, and none of
