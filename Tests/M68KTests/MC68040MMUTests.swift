@@ -100,11 +100,11 @@ private struct VersionedBus: M68KBus {
     mutating func codeVersion(at address: UInt32) -> UInt64? { 1 }
 }
 
-/// A compiled block whose first instruction stores into a write-protected page leaves it to
-/// the interpreter, which holds the store back (MC68040UM 8.4.6.5) and takes the access
-/// error, as without compiled code.
+/// A compiled block whose first instruction stores into a write-protected page holds the store
+/// back (MC68040UM 8.4.6.5), completes the instruction and ends, and the access error is taken
+/// after it, as without compiled code.
 @Test(arguments: [[UInt8(0x20), 0x80], [0x52, 0x90]]) // MOVE.L D0,(A0); ADDQ.L #1,(A0)
-func mc68040CompiledStoreToAProtectedPageIsLeftToTheInterpreter(first: [UInt8]) throws {
+func mc68040CompiledStoreToAProtectedPageIsHeldBack(first: [UInt8]) throws {
     let blocks = try #require(MC68040BlockCache())
     var bus = mmuBus()
     put32(&bus, 0x0000_0001, 0x10400)          // identity page 0 (vectors)
@@ -130,7 +130,7 @@ func mc68040CompiledStoreToAProtectedPageIsLeftToTheInterpreter(first: [UInt8]) 
     try compiled.run(memory: &compiledBus, instructions: 10, executed: &doneCompiled, routines: NoHostRoutines(), blocks: blocks)
     #expect(done == doneCompiled && compiled == plain && compiledBus.inner.ram == plainBus.inner.ram)
     #expect(plain.programCounter == 0x8000)
-    // The block was compiled, and it did nothing: the interpreter made the store.
-    #expect(blocks.compiled == 1 && blocks.runs == 1 && blocks.instructions == 0)
+    // The block was compiled and completed the instruction, the store held back.
+    #expect(blocks.compiled == 1 && blocks.runs == 1 && blocks.instructions == 1 && blocks.interpreted == 0)
 }
 #endif

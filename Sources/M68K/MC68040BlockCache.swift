@@ -27,10 +27,9 @@ private let blockStore: @convention(c) (UnsafeMutableRawPointer, UInt32, UInt32,
 /// telling the bus before each access how many of the run's instructions are done, as the
 /// interpreter does. An access that throws ends the block before its instruction, with
 /// nothing of that instruction kept but the accesses already made, and the run loop throws
-/// the error as the interpreter would have. The exception: a store whose translation faults
-/// while the 68040 holds such stores back (`defersWriteFaults`) is left to the interpreter,
-/// which makes the instruction again and holds the store back; a device read that same
-/// instruction made before is then made twice. After an instruction that made the bus need
+/// the error as the interpreter would have. A store whose translation faults while the 68040
+/// holds such stores back (`defersWriteFaults`) is held back as the interpreter holds it: the
+/// instruction completes, the block ends, and the run loop takes the access fault. After an instruction that made the bus need
 /// attention, or wrote into the block's own words, the block ends. Only a store at the
 /// addresses the block runs from counts as one into its words: a store through another
 /// address of the same memory (an alias in the machine's map, or a second mapping of the
@@ -112,6 +111,9 @@ public final class MC68040BlockCache: @unchecked Sendable {
     @usableFromInline var directStart: UInt32 = 0, directBytes: UInt32 = 0
     @usableFromInline var directCounters: UnsafeMutablePointer<UInt32>?
     @usableFromInline var directEpoch: UInt32 = 0
+    /// The translation cache that epoch counts for: every processor's starts again at 0, so a
+    /// table filled for one processor must not be taken as current for another.
+    @usableFromInline var directCache: UnsafeMutableRawPointer?
     @usableFromInline let spareCounter = UnsafeMutablePointer<UInt32>.allocate(capacity: 1)
     /// Blocks entered straight from the block before them (chaining), without the run loop.
     public var chained: Int { chainCount }
@@ -187,9 +189,6 @@ public final class MC68040BlockCache: @unchecked Sendable {
         storer = { [unowned(unsafe) self] address, value, info in
             let bus = self.bus.unsafelyUnwrapped.assumingMemoryBound(to: Bus.self)
             bus.pointee.runProgress(self.executedBefore + Int(info >> 8))
-            let defers = bus.pointee.defersWriteFaults
-            bus.pointee.defersWriteFaults = false
-            defer { bus.pointee.defersWriteFaults = defers }
             let size = info & 7
             let alternate = info & 8 != 0
             let saved = alternate ? bus.pointee.selectFunctionCode(self.processor.unsafelyUnwrapped.pointee.destinationFunctionCode) : nil
@@ -201,11 +200,13 @@ public final class MC68040BlockCache: @unchecked Sendable {
                 default: try MC68040.writeOperandLong(value, at: address, memory: &bus.pointee)
                 }
             } catch {
-                // A translation fault the 68040 holds back in a write-back register: the
-                // interpreter makes the instruction again and holds it back as it should.
-                if !(defers && error is MC68040TranslationFault) { self.fault = error }
+                self.fault = error
                 return 1
             }
+            // A store whose translation faulted and that the 68040 holds back in a write-back
+            // register (`defersWriteFaults`): the instruction completes, the block ends after
+            // it, and the run loop takes the access fault as the interpreter does.
+            if bus.pointee.pendingWrite != nil { return 2 }
             let ownCode = address < self.codeHigh && address &+ size > self.codeLow
             if self.directBase != nil && !ownCode && !alternate { self.fillDirect(bus, address: address, write: true) }
             return bus.pointee.needsAttention || ownCode ? 2 : 0
@@ -217,14 +218,12 @@ public final class MC68040BlockCache: @unchecked Sendable {
             let cpu = self.processor.unsafelyUnwrapped
             bus.pointee.runProgress(self.executedBefore + Int(index))
             self.registers.store(into: &cpu.pointee)
-            let defers = bus.pointee.defersWriteFaults
-            bus.pointee.defersWriteFaults = false
-            defer { bus.pointee.defersWriteFaults = defers }
+            // A store the 68040 holds back is left in the bus's `pendingWrite`, as in the run
+            // loop: the block ends after this instruction and the run loop takes it.
             do {
                 try cpu.pointee.execute(memory: &bus.pointee)
             } catch {
-                // A store the 68040 holds back: the run loop makes the instruction again.
-                if !(defers && (error as? MC68040TranslationFault)?.isWrite == true) { self.fault = error }
+                self.fault = error
                 return 1
             }
             cpu.pointee.instructionException = 0
@@ -323,13 +322,15 @@ public final class MC68040BlockCache: @unchecked Sendable {
         let epoch = memory.cache.epoch
         registers.load(from: cpu)
         let direct = directMemoryAccess ? memory.base.pointee.directMemory() : nil
-        if direct?.base != directBase || (directBase != nil && epoch != directEpoch) { flushDirect() }
+        let translations = memory.cache.reference.toOpaque()
+        if direct?.base != directBase || (directBase != nil && (epoch != directEpoch || translations != directCache)) { flushDirect() }
         directBase = direct?.base
         if let direct {
             directStart = direct.physicalStart
             directBytes = direct.bytes
             directCounters = direct.pageCounters
             directEpoch = epoch
+            directCache = translations
             registers.base.storeBytes(of: UInt32(cpu.status & 0x2000 != 0 ? 2 : 1),
                                       toByteOffset: MC68040RegisterBlock.directTagBiasOffset, as: UInt32.self)
         }
@@ -353,6 +354,7 @@ public final class MC68040BlockCache: @unchecked Sendable {
                 total += done
                 runCount &+= 1
                 guard chaining, done > 0, total < limit, fault == nil, !pointer.pointee.needsAttention,
+                      pointer.pointee.pendingWrite == nil,
                       pointer.pointee.cache.epoch == epoch else { break }
                 let status = registers.status
                 let cpu = processorPointer

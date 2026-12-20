@@ -432,6 +432,12 @@ public struct MC68040: Equatable, Sendable {
                                         instructionAddress = cpu.programCounter
                                         throw fault
                                     }
+                                    if done > 0, let pending = bus.pendingWrite {
+                                        // A store held back by the block's last instruction: taken
+                                        // as below, which counts that instruction.
+                                        executed += done - 1
+                                        throw pending
+                                    }
                                     if done > 0 {
                                         // An instruction a block ran through the interpreter can
                                         // change SR's mode or the translation, or stop the processor.

@@ -730,3 +730,137 @@ private struct DirectBus: M68KBus {
     #expect(blocks.interpreted == 0)
 }
 #endif
+
+#if arch(arm64)
+/// Compiled blocks with translation on (direct memory, chaining, MOVES) against the interpreter.
+/// User and supervisor tables in physical memory out of the code's reach: the code and vector
+/// pages one to one; sixteen data pages at $120000 each read-write, write-protected,
+/// supervisor-only or invalid, mapped onto any of 32 physical pages (aliases included); the
+/// hole and the device one to one. Random programs also drop to user mode, trap back, flush the
+/// ATC (PFLUSHA) and move data in other spaces (MOVES, SFC/DFC random); every vector points
+/// back into the program. Two processors built apart, since a copy shares its translation cache.
+@Test(arguments: [(false, false), (true, false), (false, true), (true, true)])
+func translatedBlocksMatchTheInterpreter(chaining: Bool, direct: Bool) throws {
+    let blocks = try #require(MC68040BlockCache())
+    blocks.chaining = chaining
+    blocks.directMemoryAccess = direct
+    var random = Random(state: 0x6804_A7C0)
+    var faults = 0, users = 0
+    for trial in 0..<300 {
+        var words = program(&random)
+        for _ in 0..<24 {
+            let at = random.below(words.count - 4)
+            switch random.below(5) {
+            case 0: words[at] = 0xF518                               // PFLUSHA
+            case 1: words[at] = 0x4E40 | UInt16(random.below(4))     // TRAP #n
+            case 2: words[at] = 0x027C; words[at + 1] = 0xDFFF       // ANDI #$DFFF,SR: to user mode
+            default:                                                  // MOVES
+                let mode = [2, 3, 4, 5][random.below(4)]
+                words[at] = UInt16(0x0E00 | random.below(3) << 6 | mode << 3 | random.below(7))
+                words[at + 1] = UInt16(random.below(16) << 12 | random.below(2) << 11)
+                if mode == 5 { words[at + 2] = UInt16(random.below(64) * 2) }
+            }
+        }
+        var bus = DirectBus()
+        for index in bus.memory.indices { bus.memory[index] = UInt8(truncatingIfNeeded: random.next()) }
+        for (index, word) in words.enumerated() {
+            bus.memory[0x1000 + index * 2] = UInt8(word >> 8)
+            bus.memory[0x1000 + index * 2 + 1] = UInt8(word & 0xFF)
+        }
+        func long(_ value: UInt32, at address: Int) {
+            for byte in 0..<4 { bus.memory[address + byte] = UInt8(truncatingIfNeeded: value >> UInt32(24 - byte * 8)) }
+        }
+        for vector in 0..<256 { long(0x1000 + UInt32(random.below(words.count - 8)) * 2, at: vector * 4) }
+        // Roots at $8000 (user) and $8400 (supervisor), pointer tables 512 bytes on, page tables at $9000.
+        let data = (0..<16).map { _ in (kind: random.below(5), page: UInt32(0x12_0000 + random.below(32) * 0x1000)) }
+        for (root, supervisor) in [(0x8000, false), (0x8400, true)] {
+            for index in 0..<128 { long(0, at: root + index * 4); long(0, at: root + 0x200 + index * 4) }
+            long(UInt32(root + 0x200) | 2, at: root)
+            let tables = 0x9000 + (supervisor ? 0x400 : 0)
+            for (slot, pointer) in [0, 4, 0x16, 0x37].enumerated() {
+                let table = tables + slot * 0x100
+                long(UInt32(table) | 2, at: root + 0x200 + pointer * 4)
+                for page in 0..<64 {
+                    let logical = UInt32(pointer) << 18 | UInt32(page) << 12
+                    var descriptor: UInt32 = 0
+                    switch pointer {
+                    case 0: descriptor = page < 8 ? logical | 1 : 0
+                    case 4 where (0x20..<0x30).contains(page):
+                        // Now and then the user tables see a data page differently.
+                        let entry = data[page - 0x20]
+                        let kind = !supervisor && random.below(6) == 0 ? random.below(5) : entry.kind
+                        descriptor = [entry.page | 1, entry.page | 1, entry.page | 5, entry.page | 0x81, 0][kind]
+                    case 4: descriptor = 0
+                    default: descriptor = logical | 1
+                    }
+                    long(descriptor, at: table + page * 4)
+                }
+            }
+        }
+        bus.epoch = random.next() & 0xFFFF_FFFF
+        func address() -> UInt32 {
+            let low = UInt32(random.below(0x1_0000))
+            switch random.below(16) {
+            case 0: return 0x005A_0000 | low
+            case 1: return 0x00DE_0000 | low
+            case 2: return 0x0000_1000 + UInt32(random.below(0x600))
+            case 3: return UInt32(random.below(256)) << 24 | 0x0012_0000 | low
+            default: return 0x0012_0000 | low
+            }
+        }
+        let data0 = (0..<8).map { _ in UInt32(truncatingIfNeeded: random.next()) }
+        let address0 = (0..<9).map { _ in address() }
+        let status = UInt16(0x2700 | random.below(32)), codes = (UInt32(random.below(8)), UInt32(random.below(8)))
+        func processor() -> MC68040 {
+            var cpu = MC68040()
+            cpu.stopsOnIllegalInstruction = false
+            cpu.stopsOnAddressError = false
+            for index in 0..<8 { cpu[data: index] = data0[index] }
+            for index in 0..<7 { cpu[address: index] = address0[index] }
+            cpu.interruptStackPointer = address0[7]
+            cpu.userStackPointer = address0[8]
+            cpu.statusRegister = status
+            cpu.sourceFunctionCode = codes.0
+            cpu.destinationFunctionCode = codes.1
+            cpu.userRootPointer = 0x8000
+            cpu.supervisorRootPointer = 0x8400
+            cpu.translationControlRegister = 0x8000
+            cpu.programCounter = 0x1000
+            return cpu
+        }
+        var plain = processor(), compiled = processor()
+        var plainBus = bus, compiledBus = bus
+        compiledBus.offersDirect = true
+        var total = 0
+        while total < 600 {
+            let batch = 1 + random.below(40)
+            var done = 0, doneCompiled = 0
+            var thrown: String?, errorCompiled: String?
+            do { try plain.run(memory: &plainBus, instructions: batch, executed: &done) } catch { thrown = "\(error)" }
+            do {
+                try compiled.run(memory: &compiledBus, instructions: batch, executed: &doneCompiled,
+                                 routines: NoHostRoutines(), blocks: blocks)
+            } catch { errorCompiled = "\(error)" }
+            #expect(thrown == errorCompiled && done == doneCompiled, "trial \(trial) after \(total)")
+            #expect(plainBus.needsAttention == compiledBus.needsAttention, "trial \(trial) after \(total)")
+            plainBus.needsAttention = false
+            compiledBus.needsAttention = false
+            if plain.statusRegister & 0x2000 == 0 { users += 1 }
+            guard thrown == nil, errorCompiled == nil, done == doneCompiled, compiled == plain else {
+                if compiled != plain {
+                    let d = (0..<8).filter { compiled[data: $0] != plain[data: $0] }, a = (0..<8).filter { compiled[address: $0] != plain[address: $0] }
+                    Issue.record("trial \(trial) after \(total): D\(d) A\(a) pc \(String(plain.programCounter, radix: 16))/\(String(compiled.programCounter, radix: 16)) sr \(String(plain.statusRegister, radix: 16))/\(String(compiled.statusRegister, radix: 16))")
+                }
+                break
+            }
+            total += done
+        }
+        faults += plainBus.memory[0x9000..<0x9800] == bus.memory[0x9000..<0x9800] ? 0 : 1
+        #expect(compiledBus.memory == plainBus.memory, "trial \(trial): \(compiledBus.memory.indices.filter { compiledBus.memory[$0] != plainBus.memory[$0] }.prefix(6).map { String($0, radix: 16) })")
+        #expect(compiledBus.other == plainBus.other, "trial \(trial)")
+        #expect(compiledBus.log == plainBus.log, "trial \(trial)")
+    }
+    #expect(faults > 50 && users > 10, "tables touched \(faults), user batches \(users)")
+    if direct { #expect(blocks.directStores > 100, "direct stores: \(blocks.directStores)") }
+}
+#endif
