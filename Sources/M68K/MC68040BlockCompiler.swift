@@ -43,7 +43,7 @@ enum MC68040BlockCompiler {
     /// A way out of the block: `count` instructions done in this pass, the PC to leave at.
     /// A loop exit is a branch taken to the block's own start: the block goes round again
     /// when the run has room for another whole pass.
-    private struct Exit {
+    fileprivate struct Exit {
         let label: Int; let count: Int; let pc: UInt32; var loop = false
         /// A target only known when the block runs (RTS, JSR, JMP): the host register holding it.
         var register: UInt32? = nil
@@ -80,9 +80,46 @@ enum MC68040BlockCompiler {
     /// With `directAccess`, loads and stores first try the direct memory table inline.
     static func assemble(_ words: [UInt16], pc: UInt32, interpreting: Bool = false,
                          directAccess: Bool = false) -> (code: [UInt32], count: Int, words: Int) {
+        var scratch = Scratch()
+        let (count, used) = assemble(words, pc: pc, interpreting: interpreting, directAccess: directAccess, scratch: &scratch)
+        return (count > 0 ? scratch.asm.code : [], count, used)
+    }
+
+    /// What `assemble` works in, kept by a caller that compiles one block after another so
+    /// that its arrays are not made again for each block.
+    struct Scratch {
         var asm = ARM64Assembler(block: block)
-        asm.directAccess = directAccess
-        var exits: [Exit] = []
+        fileprivate var exits: [Exit] = []
+        fileprivate var window: [UInt16] = []
+        init() {}
+    }
+
+    /// `assemble`, the code left in `scratch.asm.code` (only meaningful when `count` > 0).
+    static func assemble(_ words: [UInt16], pc: UInt32, interpreting: Bool, directAccess: Bool,
+                         scratch: inout Scratch) -> (count: Int, words: Int) {
+        scratch.asm.reset()
+        scratch.exits.removeAll(keepingCapacity: true)
+        scratch.asm.directAccess = directAccess
+        return assembleBody(words, pc: pc, interpreting: interpreting,
+                            asm: &scratch.asm, exits: &scratch.exits, window: &scratch.window)
+    }
+
+    private static func assembleBody(_ words: [UInt16], pc: UInt32, interpreting: Bool, asm: inout ARM64Assembler,
+                                     exits: inout [Exit], window: inout [UInt16]) -> (count: Int, words: Int) {
+        // Every block saves the callee-saved registers it may use (x19-x28): blocks without
+        // memory access use some of them too (w23 for an immediate, w25 for LEA/JMP), and a
+        // caller that runs blocks one after another keeps its own values there.
+        asm.emit(0xA9BA_7BFD)                  // stp x29, x30, [sp, #-96]!
+        asm.emit(0xA901_53F3)                  // stp x19, x20, [sp, #16]
+        asm.emit(0xA902_5BF5)                  // stp x21, x22, [sp, #32]
+        asm.emit(0xA903_63F7)                  // stp x23, x24, [sp, #48]
+        asm.emit(0xA904_6BF9)                  // stp x25, x26, [sp, #64]
+        asm.emit(0xA905_73FB)                  // stp x27, x28, [sp, #80]
+        asm.movX(19, 0)
+        asm.movX(20, 1)
+        asm.movImm(26, 0)
+        asm.movImm(27, 0)
+        asm.movReg(28, 2)
         var used = 0, count = 0, address = pc
         let top = asm.label()
         asm.bind(top)
@@ -97,7 +134,9 @@ enum MC68040BlockCompiler {
             // Emitted in place; an instruction that does not compile is taken back out.
             let point = asm.checkpoint, exitCount = exits.count
             let first = words[used]
-            guard let consumed = emit(Array(words[used..<min(used + 12, words.count)]), index: count, pc: address, start: pc, &asm, &exits) else {
+            window.removeAll(keepingCapacity: true)
+            window.append(contentsOf: words[used..<min(used + 12, words.count)])
+            guard let consumed = emit(window, index: count, pc: address, start: pc, &asm, &exits) else {
                 asm.rollBack(to: point)
                 exits.removeSubrange(exitCount...)
                 // An instruction cut off by the end of the words it was given is left for the
@@ -126,7 +165,7 @@ enum MC68040BlockCompiler {
             address &+= UInt32(consumed * 2)
             if endsBlock(first) { break }
         }
-        guard count > 0 else { return ([], 0, 0) }
+        guard count > 0 else { return (0, 0) }
         // w27: instructions done in the passes before this one; w28: the run's limit.
         let loops = exits.contains { $0.loop }
         let leave = asm.label()
@@ -141,21 +180,6 @@ enum MC68040BlockCompiler {
             }
         }
         asm.bind(leave)
-        var entry = ARM64Assembler(block: block)
-        // Every block saves the callee-saved registers it may use (x19-x28): blocks without
-        // memory access use some of them too (w23 for an immediate, w25 for LEA/JMP), and a
-        // caller that runs blocks one after another keeps its own values there.
-        entry.emit(0xA9BA_7BFD)                // stp x29, x30, [sp, #-96]!
-        entry.emit(0xA901_53F3)                // stp x19, x20, [sp, #16]
-        entry.emit(0xA902_5BF5)                // stp x21, x22, [sp, #32]
-        entry.emit(0xA903_63F7)                // stp x23, x24, [sp, #48]
-        entry.emit(0xA904_6BF9)                // stp x25, x26, [sp, #64]
-        entry.emit(0xA905_73FB)                // stp x27, x28, [sp, #80]
-        entry.movX(19, 0)
-        entry.movX(20, 1)
-        entry.movImm(26, 0)
-        entry.movImm(27, 0)
-        entry.movReg(28, 2)
         asm.emit(0xA945_73FB)                  // ldp x27, x28, [sp, #80]
         asm.emit(0xA944_6BF9)                  // ldp x25, x26, [sp, #64]
         asm.emit(0xA943_63F7)                  // ldp x23, x24, [sp, #48]
@@ -164,7 +188,7 @@ enum MC68040BlockCompiler {
         asm.emit(0xA8C6_7BFD)                  // ldp x29, x30, [sp], #96
         asm.ret()
         asm.resolve()
-        return (entry.code + asm.code, count, used)
+        return (count, used)
     }
 
     /// Whether the instruction at `words[used]` would compile with more words than `words`

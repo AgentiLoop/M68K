@@ -68,6 +68,10 @@ public final class MC68040BlockCache: @unchecked Sendable {
     #if arch(arm64)
     private let arena: CodeArena
     private var generation = 0
+    /// The compiler's working arrays and the words gathered for a block, kept from one
+    /// compile to the next.
+    private var scratch = MC68040BlockCompiler.Scratch()
+    @usableFromInline var gathered: [UInt16] = []
     #endif
 
     /// While a block runs: the run's bus, how many of the run's instructions were done
@@ -432,7 +436,10 @@ public final class MC68040BlockCache: @unchecked Sendable {
             // Words in the same 4 KB page only: reading ahead must not reach a page the
             // interpreter would not have touched.
             let room = min(Self.longest, Int(0x1000 - (pc & 0xFFF)) / 2)
-            var found: [UInt16] = []
+            var found = gathered
+            gathered = []
+            found.removeAll(keepingCapacity: true)
+            defer { gathered = found }
             var instructions = 0
             if version != nil {
                 // RAM or ROM: read the page on, and let the compiler take what it compiles
@@ -479,16 +486,17 @@ public final class MC68040BlockCache: @unchecked Sendable {
                                    supervisor: Bool, words found: [UInt16], instructions: Int) {
         #if arch(arm64)
         var entry: UInt = 0
-        var instructions = instructions, found = found
+        var instructions = instructions, kept = found.count
         if !found.isEmpty {
             // An instruction whose extension words the compiler does not take (a full-format
             // index word, say) ends the block before it.
-            let (code, count, used) = MC68040BlockCompiler.assemble(found, pc: pc, interpreting: true, directAccess: directMemoryAccess)
+            let (count, used) = MC68040BlockCompiler.assemble(found, pc: pc, interpreting: true, directAccess: directMemoryAccess,
+                                                              scratch: &scratch)
             instructions = count
             // Nothing compiled still keeps the first word: the slot then knows this address
             // has nothing worth compiling, instead of trying again on every visit.
-            found = Array(found.prefix(max(used, 1)))
-            if count >= 1 { entry = UInt(bitPattern: arena.install(code)) }
+            kept = max(used, 1)
+            if count >= 1 { entry = UInt(bitPattern: arena.install(scratch.asm.code)) }
         }
         if entry != 0 {
             if arena.generation != generation {
@@ -498,8 +506,8 @@ public final class MC68040BlockCache: @unchecked Sendable {
             }
             compiledCount &+= 1
         }
-        for (index, word) in found.enumerated() { stored[index] = word }
-        slot.pointee = Slot(pc: pc, supervisor: supervisor, count: UInt8(instructions), words: UInt8(found.count), entry: entry,
+        for index in 0..<kept { stored[index] = found[index] }
+        slot.pointee = Slot(pc: pc, supervisor: supervisor, count: UInt8(instructions), words: UInt8(kept), entry: entry,
                             opcode: found.first ?? 0)
         #endif
     }

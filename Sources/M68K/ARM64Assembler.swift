@@ -40,6 +40,15 @@ struct ARM64Assembler {
         forwardedStore = nil
     }
 
+    /// Empty again, keeping the room the arrays have grown to (for the next block).
+    mutating func reset() {
+        code.removeAll(keepingCapacity: true)
+        labels.removeAll(keepingCapacity: true)
+        fixups.removeAll(keepingCapacity: true)
+        callsHelper = false
+        forwardedStore = nil
+    }
+
     mutating func label() -> Int { labels.append(-1); return labels.count - 1 }
     mutating func bind(_ label: Int) { forwardedStore = nil; labels[label] = code.count }
     mutating func emit(_ word: UInt32) { forwardedStore = nil; code.append(word) }
