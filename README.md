@@ -1,6 +1,6 @@
 # M68K
 
-Motorola 68000, MC68020, MC68030 and MC68040 CPU cores in Swift, as a Swift package (library
+Motorola 68000, MC68020, MC68030, MC68040, MC68060 CPU cores in Swift, as a Swift package (library
 `M68K`). It contains no machine-specific code: a machine supplies its memory map
 through the `M68KBus` protocol and drives the CPU one instruction at a time.
 
