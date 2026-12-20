@@ -106,11 +106,11 @@ private func compare(_ program: [UInt16], arena: CodeArena, _ random: inout Rand
 @Test func compiledOpcodesCoverTheRegisterInstructions() {
     // MOVEQ alone is 2,048 opcodes; every family here together (NOP, LEA (An),An, all 3,072
     // register shifts and rotates, BTST/BCHG/BCLR/BSET Dn, TST An, Scc Dn, MULU/MULS.W Dn
-    // and #data included) is 9,553.
-    #expect(compiled.count == 9_553)
+    // and #data, ADDX/SUBX Dy,Dx included) is 9,937.
+    #expect(compiled.count == 9_937)
     for opcode: UInt16 in [0x7001, 0x2001, 0x3041, 0x5281, 0x5348, 0xD081, 0x9282, 0xB081, 0xB181,
                            0xC081, 0x8081, 0xD1C1, 0x93C8, 0xB1C9, 0xC141, 0xC149, 0xC189,
-                           0x4280, 0x4480, 0x4680, 0x4A80, 0x4840, 0x4880, 0x48C0, 0x49C0] {
+                           0x4280, 0x4480, 0x4680, 0x4A80, 0x4840, 0x4880, 0x48C0, 0x49C0, 0xD181, 0x9343] {
         #expect(MC68040BlockCompiler.compiles(opcode), "\(String(opcode, radix: 16))")
     }
     // MOVE with memory operands compiles, with its extension words, but is not register-only.
@@ -125,14 +125,15 @@ private func compare(_ program: [UInt16], arena: CodeArena, _ random: inout Rand
                                            (0x48E7, 2), (0x4CEE, 3), (0x4CDF, 2), (0x48B9, 4), (0x4CFB, 3),
                                            (0xC0D0, 1), (0xC1E8, 2), (0x4C00, 2), (0x4C28, 3), (0xB188, 1), (0xB308, 1),
                                            (0x0810, 2), (0x08E8, 3), (0x0150, 1), (0x01F9, 3), (0x013C, 2),
-                                           (0x40C0, 1), (0x46C3, 1), (0x46FC, 2), (0x007C, 2), (0x027C, 2), (0x4E7A, 2)] {
+                                           (0x40C0, 1), (0x46C3, 1), (0x46FC, 2), (0x007C, 2), (0x027C, 2), (0x4E7A, 2),
+                                           (0x4C6B, 3), (0x4C7C, 4), (0x4C40, 2), (0x4650, 1), (0x44B9, 3), (0x4AD0, 1), (0x42B0, 2)] {
         #expect(MC68040BlockCompiler.length(opcode) == words, "\(String(opcode, radix: 16))")
         #expect(!MC68040BlockCompiler.registerOnly(opcode))
     }
-    // Not compiled: CHK, BTST #n,An (invalid), MOVEP, ADDX, DIV, ABCD, MOVE (An),SR, MOVEC writes,
+    // Not compiled: CHK, BTST #n,An (invalid), MOVEP, ADDX -(Ay),-(Ax), DIV.W, ABCD, MOVE (An),SR, MOVEC writes,
     // RTE, MOVE.B to an address register, memory shifts and rotates, an
     // ALU result to a PC-relative operand, CLR An, ANDI to CCR or SR, Scc of memory.
-    for opcode: UInt16 in [0x4180, 0xD181, 0x80C1, 0xC101, 0x46D0, 0x4E73,
+    for opcode: UInt16 in [0x4180, 0xD189, 0x80C1, 0xC101, 0x46D0, 0x4E73,
                            0x1040, 0xE1C0, 0xE1F8, 0xE7D0, 0x0808, 0x0108, 0xD1BA, 0x4248, 0x023C, 0x52D0, 0x4E7B] {
         #expect(!MC68040BlockCompiler.compiles(opcode), "\(String(opcode, radix: 16))")
     }

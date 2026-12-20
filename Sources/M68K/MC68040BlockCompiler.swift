@@ -634,6 +634,31 @@ enum MC68040BlockCompiler {
                 return 2
             }
             if op & 0xFFC0 == 0x4C00 { return emitMultiplyLong(words, index: index, pc: pc, &asm, &exits) }
+            if op & 0xFFC0 == 0x4C40 { return emitDivideLong(words, index: index, pc: pc, &asm, &exits) }
+            if mode >= 2 && sizeField != 3 && (op & 0xFF00 == 0x4600 || op & 0xFF00 == 0x4400) { // NOT, NEG <ea>
+                return emitReadModifyWrite(words, mode: mode, register: low, size: 1 << sizeField,
+                                           operation: op & 0xFF00 == 0x4600 ? .eor : .negate,
+                                           index: index, pc: pc, &asm, &exits) { $0.movImm(9, 0xFFFF_FFFF) }
+            }
+            if op & 0xFFC0 == 0x4AC0 && mode >= 2 && (mode <= 6 || (mode == 7 && low <= 1)) { // TAS <ea>
+                var used = 1
+                guard sourceOperand(words, &used, mode: mode, register: low, size: 1,
+                                    index: index, pc: pc, &asm, &exits) != nil else { return nil }
+                asm.lslImm(17, 23, 24)
+                tst(&asm, 17)
+                asm.cset(10, ARM64Assembler.mi)
+                asm.cset(11, ARM64Assembler.eq)
+                asm.lslImm(25, 10, 3)
+                asm.orrLsl(25, 25, 11, 2)
+                asm.movImm(9, 0x80)
+                asm.orrReg(23, 23, 9)
+                asm.movReg(22, 21)
+                store(&asm, &exits, index: index, pc: pc, size: 1)
+                if mode == 3 || mode == 4 { asm.str(24, block, a(low)) }
+                mergeCCR(&asm, 25, mask: 0x0F)
+                stopIfAsked(&asm, &exits, index: index, pc: pc, used: used)
+                return used
+            }
             if op & 0xFB80 == 0x4880 && mode >= 2 { // MOVEM (EXT is its mode 0)
                 return emitMovem(words, index: index, pc: pc, &asm, &exits)
             }
@@ -1095,7 +1120,7 @@ enum MC68040BlockCompiler {
         storeData(&asm, 17, register, size: size)
     }
 
-    private enum Update { case add, subtract, and, or, eor }
+    private enum Update { case add, subtract, and, or, eor, negate }
 
     /// `<ea> = <ea> op source`, the operand in memory ((An), (An)+, -(An), (d16,An),
     /// (d8,An,Xn), (xxx).W, (xxx).L): as the interpreter does it, the address and its update,
@@ -1119,15 +1144,16 @@ enum MC68040BlockCompiler {
         case .and: asm.andReg(16, 8, 9); tst(&asm, 16)
         case .or: asm.orrReg(16, 8, 9); tst(&asm, 16)
         case .eor: asm.eorReg(16, 8, 9); tst(&asm, 16)
+        case .negate: subs(&asm, 16, 31, 8)
         }
-        let arithmetic = operation == .add || operation == .subtract
+        let arithmetic = operation == .add || operation == .subtract || operation == .negate
         asm.cset(10, ARM64Assembler.mi)
         asm.cset(11, ARM64Assembler.eq)
         asm.lslImm(25, 10, 3)
         asm.orrLsl(25, 25, 11, 2)
         if arithmetic {
             asm.cset(12, ARM64Assembler.vs)
-            asm.cset(14, operation == .subtract ? ARM64Assembler.cc : ARM64Assembler.cs)
+            asm.cset(14, operation == .add ? ARM64Assembler.cs : ARM64Assembler.cc)
             asm.orrLsl(25, 25, 12, 1)
             asm.orrReg(25, 25, 14)
             asm.orrLsl(25, 25, 14, 4)
@@ -1326,6 +1352,111 @@ enum MC68040BlockCompiler {
         return used
     }
 
+    /// ADDX/SUBX Dy,Dx, worked out on 64-bit host registers as the interpreter does: C and X
+    /// the carry or borrow, V the signed overflow, N the sign; Z cleared by a nonzero result
+    /// and otherwise left as it was.
+    private static func emitExtendedArithmetic(_ op: Int, _ asm: inout ARM64Assembler) {
+        let x = (op >> 9) & 7, y = op & 7
+        let bits = UInt32(8 << ((op >> 6) & 3))
+        let subtract = op & 0xF000 == 0x9000
+        let mask: UInt32 = bits == 32 ? .max : (1 << bits) - 1
+        asm.ldr(8, block, d(x))
+        asm.ldr(9, block, d(y))
+        asm.movImm(13, mask)
+        asm.andReg(8, 8, 13)                       // 32-bit results: the upper halves are zero
+        asm.andReg(9, 9, 13)
+        asm.ldr(15, block, status)
+        asm.lsrImm(14, 15, 4)
+        asm.movImm(7, 1)
+        asm.andReg(14, 14, 7)                      // X
+        let op64: UInt32 = subtract ? 0xCB00_0000 : 0x8B00_0000 // sub/add x
+        asm.emit(op64 | 9 << 16 | 8 << 5 | 16)     // x16 = x8 -/+ x9
+        asm.emit(op64 | 14 << 16 | 16 << 5 | 16)   // x16 = x16 -/+ x14
+        let carryShift = subtract ? 63 : bits
+        asm.emit(0xD340_FC00 | carryShift << 16 | 16 << 5 | 12) // lsr x12, x16, #carryShift: C
+        asm.andReg(16, 16, 13)                     // the result
+        // V: the operands' signs agreed (ADDX) or differed (SUBX) and the result's differs.
+        asm.emit((subtract ? 0x4A00_0000 : 0x4A20_0000) | 9 << 16 | 8 << 5 | 10) // eor/eon w10, w8, w9
+        asm.eorReg(11, 8, 16)
+        asm.andReg(10, 10, 11)
+        asm.lsrImm(10, 10, bits - 1)
+        asm.andReg(10, 10, 7)
+        asm.lsrImm(11, 16, bits - 1)               // N
+        asm.movImm(6, 4)
+        asm.andReg(6, 15, 6)                       // Z as it was
+        asm.cmpImm(16, 0)
+        asm.csel(6, 6, 31, ARM64Assembler.eq)
+        asm.orrLsl(6, 6, 11, 3)
+        asm.orrLsl(6, 6, 10, 1)
+        asm.orrReg(6, 6, 12)
+        asm.orrLsl(6, 6, 12, 4)
+        mergeCCR(&asm, 6, mask: 0x1F)
+        storeData(&asm, 16, x, size: Int(bits / 8))
+    }
+
+    /// DIVU.L/DIVS.L <ea>,Dq and <ea>,Dr:Dq (32- and 64-bit dividends), as the interpreter: a
+    /// zero divisor leaves the block before the instruction (the interpreter takes the
+    /// exception; a divisor read from a device is then read twice, as with a held-back store's
+    /// fault in `MC68040BlockCache`), with (An)+/-(An) not yet updated. A quotient out of
+    /// range sets V alone and changes no register; otherwise the remainder goes to Dr (unless
+    /// it is Dq) and the quotient to Dq, N and Z from the quotient, V and C clear, X kept.
+    private static func emitDivideLong(_ words: [UInt16], index: Int, pc: UInt32,
+                                       _ asm: inout ARM64Assembler, _ exits: inout [Exit]) -> Int? {
+        let op = Int(words[0])
+        let mode = (op >> 3) & 7, register = op & 7
+        guard words.count > 1, words[1] & 0x83F8 == 0, mode != 1, mode != 7 || register <= 4 else { return nil }
+        let word = Int(words[1])
+        let dq = (word >> 12) & 7, dr = word & 7, signed = word & 0x0800 != 0, wide = word & 0x0400 != 0
+        var used = 2
+        var read = false
+        if mode == 0 {
+            asm.ldr(9, block, d(register))
+        } else {
+            guard let loaded = sourceOperand(words, &used, mode: mode, register: register, size: 4,
+                                             index: index, pc: pc, &asm, &exits) else { return nil }
+            read = loaded
+            asm.movReg(9, 23)
+        }
+        let zero = asm.label()
+        exits.append(Exit(label: zero, count: index, pc: pc))
+        asm.cbz(9, zero)
+        if mode == 3 || mode == 4 { asm.str(24, block, a(register)) }
+        asm.ldr(8, block, d(dq))
+        if wide {
+            asm.ldr(10, block, d(dr))
+            asm.emit(0xAA00_8000 | 10 << 16 | 8 << 5 | 8) // orr x8, x8, x10, lsl #32
+        } else if signed {
+            asm.emit(0x9340_7C00 | 8 << 5 | 8)        // sxtw x8, w8
+        }
+        if signed {
+            asm.emit(0x9340_7C00 | 9 << 5 | 9)        // sxtw x9, w9
+            asm.emit(0x9AC0_0C00 | 9 << 16 | 8 << 5 | 16) // sdiv x16, x8, x9
+        } else {
+            asm.emit(0x9AC0_0800 | 9 << 16 | 8 << 5 | 16) // udiv x16, x8, x9
+        }
+        asm.emit(0x9B00_8000 | 9 << 16 | 8 << 10 | 16 << 5 | 17) // msub x17, x16, x9, x8
+        let overflow = asm.label(), done = asm.label()
+        if signed {
+            asm.emit(0x9340_7C00 | 16 << 5 | 11)      // sxtw x11, w16
+            asm.emit(0xEB00_001F | 16 << 16 | 11 << 5) // cmp x11, x16
+            asm.bCond(ARM64Assembler.ne, overflow)
+        } else {
+            asm.emit(0xD360_FC00 | 16 << 5 | 11)      // lsr x11, x16, #32
+            asm.cbnz(11, overflow)
+        }
+        if dr != dq { asm.str(17, block, d(dr)) }
+        asm.str(16, block, d(dq))
+        tst(&asm, 16)
+        logicalFlags(&asm)
+        asm.b(done)
+        asm.bind(overflow)
+        asm.movImm(13, 2)
+        mergeCCR(&asm, 13, mask: 0x0F)
+        asm.bind(done)
+        if read { stopIfAsked(&asm, &exits, index: index, pc: pc, used: used) }
+        return used
+    }
+
     /// MULU.L/MULS.L <ea>,Dl and <ea>,Dh:Dl (the 32- and 64-bit products).
     private static func emitMultiplyLong(_ words: [UInt16], index: Int, pc: UInt32,
                                          _ asm: inout ARM64Assembler, _ exits: inout [Exit]) -> Int? {
@@ -1508,7 +1639,7 @@ enum MC68040BlockCompiler {
             return used
         }
         // CLR: the address as a source's would be, a store of zero, then the register and CCR.
-        guard mode <= 5 || (mode == 7 && register <= 1) else { return nil }
+        guard mode <= 6 || (mode == 7 && register <= 1) else { return nil }
         let step = UInt32(size == 1 && register == 7 ? 2 : size)
         switch mode {
         case 2: asm.ldr(22, block, a(register))
@@ -1524,6 +1655,8 @@ enum MC68040BlockCompiler {
             used += 1
             asm.ldr(22, block, a(register))
             addDisplacement(&asm, 22, words[1])
+        case 6:
+            guard indexedAddress(words, &used, register: register, into: 22, &asm) else { return nil }
         default:
             if register == 0 {
                 guard words.count > 1 else { return nil }
@@ -1693,6 +1826,10 @@ enum MC68040BlockCompiler {
             let operation: Update = [0x8: .or, 0x9: .subtract, 0xB: .eor, 0xC: .and, 0xD: .add][group]!
             return emitReadModifyWrite(words, mode: mode, register: low, size: size, operation: operation,
                                        index: index, pc: pc, &asm, &exits) { $0.ldr(9, block, d(high)) }
+        }
+        if (group == 0xD || group == 0x9) && opmode >= 4 && opmode != 7 && mode == 0 { // ADDX, SUBX Dy,Dx
+            emitExtendedArithmetic(op, &asm)
+            return 1
         }
         if opmode >= 4 { // to <ea>: only EOR Dx,Dy has a register destination here
             guard group == 0xB, mode == 0 else { return nil }

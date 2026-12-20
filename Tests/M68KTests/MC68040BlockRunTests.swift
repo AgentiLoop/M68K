@@ -677,3 +677,56 @@ private struct DirectBus: M68KBus {
     #expect(blocks.directStores > 1_000, "direct stores: \(blocks.directStores)")
 }
 #endif
+
+#if arch(arm64)
+/// DIVU.L/DIVS.L (32- and 64-bit dividends, from a register, memory through (A0)+ and an
+/// immediate), ADDX/SUBX Dy,Dx, NEG/NOT/TAS of memory in blocks against the interpreter, with
+/// edge values: zero divisors (the trap, A0 not advanced twice), quotients out of range,
+/// $80000000 / -1, results of zero with Z set and clear, X set and clear.
+@Test func divideAndExtendedArithmeticInBlocksMatchTheInterpreter() throws {
+    let blocks = try #require(MC68040BlockCache())
+    let values: [UInt32] = [0, 1, 2, 0xFFFF_FFFF, 0x8000_0000, 0x7FFF_FFFF, 0x10, 0xFFFF_0000, 3, 0x1_0000]
+    let instructions: [[UInt16]] = [
+        [0x4C41, 0x0000], [0x4C41, 0x0800], [0x4C41, 0x0402], [0x4C41, 0x0C02], [0x4C41, 0x2402], [0x4C41, 0x0C00],
+        [0x4C58, 0x0000], [0x4C58, 0x0C02], [0x4C7C, 0x0800, 0x0000, 0x0000], [0x4C7C, 0x0800, 0xFFFF, 0xFFFF],
+        [0xD181], [0xD141], [0xD101], [0x9181], [0x9141], [0x9101], [0x4690], [0x4458], [0x44A0], [0x4AD0],
+    ]
+    var random = Random(state: 0x6804_D1F0)
+    var trapped = 0
+    for trial in 0..<4_000 {
+        let instruction = instructions[random.below(instructions.count)]
+        var bus = MirrorBus()
+        bus.versioned = true
+        bus.epoch = UInt64(trial + 1) // the code changes from trial to trial
+        for (index, word) in ([0x7001] + instruction + [0x7203, 0x60FE]).enumerated() {
+            bus.ram[0x1000 + index * 2] = UInt8(word >> 8)
+            bus.ram[0x1000 + index * 2 + 1] = UInt8(word & 0xFF)
+        }
+        bus.ram[0x14] = 0; bus.ram[0x15] = 0; bus.ram[0x16] = 0x20; bus.ram[0x17] = 0 // vector 5
+        for index in 0x4000..<0x4010 { bus.ram[index] = UInt8(truncatingIfNeeded: values[random.below(values.count)] >> (index % 4 * 8)) }
+        var cpu = MC68040()
+        cpu.stopsOnIllegalInstruction = false
+        for index in 1..<8 { cpu[data: index] = values[random.below(values.count)] }
+        cpu[address: 0] = 0x0012_4004
+        cpu.interruptStackPointer = 0x0012_8000
+        cpu.vectorBaseRegister = 0x0012_0000
+        cpu.statusRegister = 0x2700 | UInt16(random.below(32))
+        cpu.programCounter = 0x1000
+        for index in 0..<16 { bus.written[0x0012_4000 + UInt32(index)] = bus.ram[0x4000 + index] }
+        var plain = cpu, plainBus = bus
+        var compiled = cpu, compiledBus = bus
+        var done = 0, doneCompiled = 0
+        var thrown: String?, thrownCompiled: String?
+        do { try plain.run(memory: &plainBus, instructions: 3, executed: &done) } catch { thrown = "\(error)" }
+        do {
+            try compiled.run(memory: &compiledBus, instructions: 3, executed: &doneCompiled, routines: NoHostRoutines(), blocks: blocks)
+        } catch { thrownCompiled = "\(error)" }
+        #expect(thrown == thrownCompiled && done == doneCompiled, "trial \(trial) \(instruction)")
+        #expect(compiled == plain, "trial \(trial) \(instruction)")
+        #expect(compiledBus.written == plainBus.written, "trial \(trial) \(instruction)")
+        if plain.programCounter == 0x0020_0000 || plain.vectorBaseRegister != 0 && plain[address: 7] != 0x0012_8000 { trapped += 1 }
+    }
+    #expect(trapped > 50)
+    #expect(blocks.interpreted == 0)
+}
+#endif
