@@ -49,8 +49,12 @@ public final class MC68040BlockCache: @unchecked Sendable {
         @usableFromInline var codePage: UInt32 = 0
         @usableFromInline var version: UInt64 = 0
         @usableFromInline var versioned = false
-        @usableFromInline init(pc: UInt32 = 1, supervisor: Bool = false, count: UInt8 = 0, words: UInt8 = 0, entry: UInt = 0) {
+        /// The first word, also in `words`: kept here so that a lookup reads only the slot.
+        @usableFromInline var opcode: UInt16 = 0
+        @usableFromInline init(pc: UInt32 = 1, supervisor: Bool = false, count: UInt8 = 0, words: UInt8 = 0, entry: UInt = 0,
+                               opcode: UInt16 = 0) {
             self.pc = pc; self.supervisor = supervisor; self.count = count; self.words = words; self.entry = entry
+            self.opcode = opcode
         }
     }
 
@@ -375,7 +379,7 @@ public final class MC68040BlockCache: @unchecked Sendable {
               let entry = UnsafeRawPointer(bitPattern: slot.pointee.entry),
               let physical = try? memory.translate(pc, write: false), physical >> 12 == slot.pointee.codePage,
               memory.base.pointee.codeVersion(at: physical) == slot.pointee.version else { return nil }
-        return (entry, pc, pc &+ UInt32(slot.pointee.words) * 2, words[index * Self.longest])
+        return (entry, pc, pc &+ UInt32(slot.pointee.words) * 2, slot.pointee.opcode)
         #else
         return nil
         #endif
@@ -488,7 +492,8 @@ public final class MC68040BlockCache: @unchecked Sendable {
             compiledCount &+= 1
         }
         for (index, word) in found.enumerated() { stored[index] = word }
-        slot.pointee = Slot(pc: pc, supervisor: supervisor, count: UInt8(instructions), words: UInt8(found.count), entry: entry)
+        slot.pointee = Slot(pc: pc, supervisor: supervisor, count: UInt8(instructions), words: UInt8(found.count), entry: entry,
+                            opcode: found.first ?? 0)
         #endif
     }
 }
