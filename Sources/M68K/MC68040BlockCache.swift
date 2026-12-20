@@ -87,8 +87,29 @@ public final class MC68040BlockCache: @unchecked Sendable {
     /// Whether a block goes straight on into the next compiled one (see `run`). Same result
     /// either way; off is the reference, and what MC68040s without efficiency get.
     public var chaining = false
+    /// Whether compiled loads and stores use the bus's `directMemory()` themselves for pages
+    /// an access through the bus has shown to be plain memory (see `MC68040BlockCompiler.load`).
+    /// Same result either way; off is the reference.
+    /// Code is compiled for one setting: changing it forgets every block.
+    public var directMemoryAccess = false {
+        didSet {
+            #if arch(arm64)
+            if directMemoryAccess != oldValue { slots.update(repeating: Slot(), count: 1 << Self.slotBits) }
+            #endif
+        }
+    }
+    /// The direct memory the table was filled for, the translation epoch it holds for, and a
+    /// counter for pages the bus keeps none for.
+    @usableFromInline var directBase: UnsafeMutableRawPointer?
+    @usableFromInline var directStart: UInt32 = 0, directBytes: UInt32 = 0
+    @usableFromInline var directCounters: UnsafeMutablePointer<UInt32>?
+    @usableFromInline var directEpoch: UInt32 = 0
+    @usableFromInline let spareCounter = UnsafeMutablePointer<UInt32>.allocate(capacity: 1)
     /// Blocks entered straight from the block before them (chaining), without the run loop.
     public var chained: Int { chainCount }
+    /// Stores compiled code made straight into the bus's direct memory.
+    public var directStores: Int { directStoreCount }
+    @usableFromInline var directStoreCount = 0
     /// Of `instructions`, those a block ran by calling the interpreter (not compiled).
     public var interpreted: Int { interpretedCount }
     /// Blocks compiled, runs of them and instructions they completed.
@@ -114,6 +135,7 @@ public final class MC68040BlockCache: @unchecked Sendable {
     }
 
     deinit {
+        spareCounter.deallocate()
         slots.deallocate()
         words.deallocate()
     }
@@ -143,6 +165,7 @@ public final class MC68040BlockCache: @unchecked Sendable {
                 case 2: value = UInt32(try MC68040.readOperandWord(at: address, memory: &bus.pointee))
                 default: value = try MC68040.readOperandLong(at: address, memory: &bus.pointee)
                 }
+                if self.directBase != nil { self.fillDirect(bus, address: address, write: false) }
                 return UInt64(value) | (bus.pointee.needsAttention ? 1 << 33 : 0)
             } catch {
                 self.fault = error
@@ -169,6 +192,7 @@ public final class MC68040BlockCache: @unchecked Sendable {
                 return 1
             }
             let ownCode = address < self.codeHigh && address &+ size > self.codeLow
+            if self.directBase != nil && !ownCode { self.fillDirect(bus, address: address, write: true) }
             return bus.pointee.needsAttention || ownCode ? 2 : 0
         }
         interpreter = { [unowned(unsafe) self] index in
@@ -191,9 +215,40 @@ public final class MC68040BlockCache: @unchecked Sendable {
             cpu.pointee.instructionException = 0
             self.registers.load(from: cpu.pointee)
             self.interpretedCount &+= 1
+            // An instruction that changed the translation (MOVEC, PFLUSH) empties the table.
+            if bus.pointee.cache.epoch != self.directEpoch { self.flushDirect() }
             return 0
         }
         busType = ObjectIdentifier(Base.self)
+    }
+
+    /// Empties the direct memory table.
+    @inlinable func flushDirect() {
+        registers.base.advanced(by: MC68040RegisterBlock.directTableOffset).initializeMemory(
+            as: UInt8.self, repeating: 0, count: MC68040RegisterBlock.directEntries * MC68040RegisterBlock.directEntryBytes)
+    }
+
+    /// After an access to `address` through the bus succeeded: when it lies in plain memory,
+    /// its logical page goes into the direct table for reading, or for writing too once a
+    /// store there succeeded (so the translation already allows it, with its history bits
+    /// set). Only whole 4 KB pages of the direct memory are entered.
+    @inlinable func fillDirect<Base: M68KBus>(_ bus: UnsafeMutablePointer<MC68040TranslatingBus<Base>>, address: UInt32, write: Bool) {
+        guard let base = directBase, bus.pointee.alternateFunctionCode == nil,
+              let physical = try? bus.pointee.translate(address, write: write) else { return }
+        let offset = physical &- directStart
+        guard offset < directBytes, directBytes - (offset & ~0xFFF) >= 0x1000 else { return }
+        let page = address >> 12
+        let tag = page << 1 &+ (bus.pointee.supervisor ? 2 : 1)
+        let entry = registers.base.advanced(by: MC68040RegisterBlock.directTableOffset
+                                            + Int(page & UInt32(MC68040RegisterBlock.directEntries - 1)) * MC68040RegisterBlock.directEntryBytes)
+        if entry.load(as: UInt32.self) != tag {
+            entry.storeBytes(of: 0, toByteOffset: 4, as: UInt32.self)
+            entry.storeBytes(of: UInt(bitPattern: base + Int(offset & ~0xFFF)), toByteOffset: 8, as: UInt.self)
+            let counter = directCounters.map { $0 + Int(offset >> 12) } ?? spareCounter
+            entry.storeBytes(of: UInt(bitPattern: counter), toByteOffset: 16, as: UInt.self)
+            entry.storeBytes(of: tag, as: UInt32.self)
+        }
+        if write { entry.storeBytes(of: tag, toByteOffset: 4, as: UInt32.self) }
     }
 
     /// MOVEC's value of control register `control` (one of `MC68040BlockCompiler
@@ -252,6 +307,18 @@ public final class MC68040BlockCache: @unchecked Sendable {
         let context = cpu.status & 0x2700
         let epoch = memory.cache.epoch
         registers.load(from: cpu)
+        let direct = directMemoryAccess ? memory.base.pointee.directMemory() : nil
+        if direct?.base != directBase || (directBase != nil && epoch != directEpoch) { flushDirect() }
+        directBase = direct?.base
+        if let direct {
+            directStart = direct.physicalStart
+            directBytes = direct.bytes
+            directCounters = direct.pageCounters
+            directEpoch = epoch
+            registers.base.storeBytes(of: UInt32(cpu.status & 0x2000 != 0 ? 2 : 1),
+                                      toByteOffset: MC68040RegisterBlock.directTagBiasOffset, as: UInt32.self)
+        }
+        let usesDirect = direct != nil
         var total = 0
         withUnsafeMutablePointer(to: &cpu) { processorPointer in withUnsafeMutablePointer(to: &memory) { pointer in
             processor = processorPointer
@@ -262,6 +329,10 @@ public final class MC68040BlockCache: @unchecked Sendable {
                 executedBefore = executed + total
                 codeLow = found.low
                 codeHigh = found.high
+                if usesDirect {
+                    registers.base.storeBytes(of: found.low, toByteOffset: MC68040RegisterBlock.codeLowOffset, as: UInt32.self)
+                    registers.base.storeBytes(of: found.high, toByteOffset: MC68040RegisterBlock.codeHighOffset, as: UInt32.self)
+                }
                 let done = Int(unsafeBitCast(found.entry, to: Entry.self)(registers.base, Unmanaged.passUnretained(self).toOpaque(),
                                                                           UInt32(limit - total)))
                 total += done
@@ -279,6 +350,12 @@ public final class MC68040BlockCache: @unchecked Sendable {
             }
         } }
         registers.store(into: &cpu)
+        if usesDirect, case let directStores = registers.base.load(fromByteOffset: MC68040RegisterBlock.directStoresOffset,
+                                                                       as: UInt32.self), directStores != 0 {
+            registers.base.storeBytes(of: 0, toByteOffset: MC68040RegisterBlock.directStoresOffset, as: UInt32.self)
+            memory.base.pointee.noteDirectStores(Int(directStores))
+            directStoreCount &+= Int(directStores)
+        }
         instructionCount &+= total
         return total
         #else
@@ -395,7 +472,7 @@ public final class MC68040BlockCache: @unchecked Sendable {
         if !found.isEmpty {
             // An instruction whose extension words the compiler does not take (a full-format
             // index word, say) ends the block before it.
-            let (code, count, used) = MC68040BlockCompiler.assemble(found, pc: pc, interpreting: true)
+            let (code, count, used) = MC68040BlockCompiler.assemble(found, pc: pc, interpreting: true, directAccess: directMemoryAccess)
             instructions = count
             found = Array(found.prefix(used))
             if count >= 1 { entry = UInt(bitPattern: arena.install(code)) }

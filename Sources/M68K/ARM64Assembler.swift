@@ -7,6 +7,8 @@
 /// Ported from BeigeBox's PowerPC compiler (Sources/BeigeBoxCore/PowerPC750+JIT.swift).
 struct ARM64Assembler {
     var code: [UInt32] = []
+    /// Whether memory accesses get the inline direct-memory path (MC68040BlockCompiler).
+    var directAccess = false
     private var labels: [Int] = []
     private var fixups: [(at: Int, label: Int, bits: Int)] = []
 

@@ -487,3 +487,136 @@ func statusAndControlInBlocksMatchTheInterpreter(start: UInt16) throws {
     }
 }
 #endif
+
+#if arch(arm64)
+/// Main memory at $00000000–$0013FFFF that compiled code may use directly (the program at
+/// $1000, data at $120000), the hole and the device as in `MirrorBus`, and anything else
+/// bytes of their own. Only the bus offered to compiled code answers `directMemory()`.
+private struct DirectBus: M68KBus {
+    static let size = 0x14_0000
+    var memory = [UInt8](repeating: 0, count: DirectBus.size)
+    var pageCounters = [UInt32](repeating: 0, count: DirectBus.size >> 12)
+    var other: [UInt32: UInt8] = [:]
+    var offersDirect = false
+    var directStores = 0
+    /// Above the page counters: a value of this bus's own, as versions never repeat for one cache.
+    var epoch: UInt64 = 0
+    var needsAttention = false
+    var progress = 0
+    var log: [String] = []
+
+    private mutating func device(_ address: UInt32, write: Bool) throws -> Bool {
+        switch (address >> 16) & 0xFF {
+        case 0x5A where address >> 24 != 0 || address >= UInt32(Self.size): throw BusError(faultAddress: address, faultIsWrite: write)
+        case 0xDE: needsAttention = true; return true
+        default: return false
+        }
+    }
+    mutating func readByte(at address: UInt32) throws -> UInt8 {
+        if address < UInt32(Self.size) { return memory[Int(address)] }
+        if try device(address, write: false) { log.append("\(progress) r \(address)"); return 0xA5 }
+        return other[address] ?? 0x3C
+    }
+    mutating func writeByte(_ value: UInt8, at address: UInt32) throws {
+        if address < UInt32(Self.size) {
+            memory[Int(address)] = value
+            pageCounters[Int(address) >> 12] &+= 1
+            return
+        }
+        if try device(address, write: true) { log.append("\(progress) w \(address) \(value)"); return }
+        other[address] = value
+    }
+    mutating func readWord(at address: UInt32) throws -> UInt16 {
+        UInt16(try readByte(at: address)) << 8 | UInt16(try readByte(at: address &+ 1))
+    }
+    mutating func longRead(at address: UInt32) throws -> UInt32 {
+        UInt32(try readWord(at: address)) << 16 | UInt32(try readWord(at: address &+ 2))
+    }
+    mutating func writeWord(_ value: UInt16, at address: UInt32) throws {
+        try writeByte(UInt8(value >> 8), at: address)
+        try writeByte(UInt8(truncatingIfNeeded: value), at: address &+ 1)
+    }
+    mutating func writeLong(_ value: UInt32, at address: UInt32) throws {
+        try writeWord(UInt16(value >> 16), at: address)
+        try writeWord(UInt16(truncatingIfNeeded: value), at: address &+ 2)
+    }
+    mutating func runProgress(_ executed: Int) { progress = executed }
+    mutating func codeVersion(at address: UInt32) -> UInt64? {
+        address < UInt32(Self.size) ? epoch << 32 | UInt64(pageCounters[Int(address) >> 12]) : nil
+    }
+    mutating func directMemory() -> M68KDirectMemory? {
+        guard offersDirect else { return nil }
+        let base = memory.withUnsafeMutableBytes { $0.baseAddress! }
+        let counters = pageCounters.withUnsafeMutableBufferPointer { $0.baseAddress! }
+        return M68KDirectMemory(base: base, physicalStart: 0, bytes: UInt32(Self.size), pageCounters: counters)
+    }
+    mutating func noteDirectStores(_ count: Int) { directStores += count }
+}
+
+/// Compiled blocks reading and writing main memory directly (and chaining) against the
+/// interpreter: the same registers, memory, device log and batch counts. Address registers
+/// point into the data window, the program (so blocks store into their own code), the hole,
+/// the device and other memory; the MMU is off, so logical is physical.
+@Test func directMemoryAccessMatchesTheInterpreter() throws {
+    let blocks = try #require(MC68040BlockCache())
+    blocks.chaining = true
+    blocks.directMemoryAccess = true
+    var random = Random(state: 0x6806_0D1E)
+    var stops = 0
+    for trial in 0..<300 {
+        let words = program(&random)
+        var plainBus = DirectBus()
+        for index in plainBus.memory.indices { plainBus.memory[index] = UInt8(truncatingIfNeeded: random.next()) }
+        for (index, word) in words.enumerated() {
+            plainBus.memory[0x1000 + index * 2] = UInt8(word >> 8)
+            plainBus.memory[0x1000 + index * 2 + 1] = UInt8(word & 0xFF)
+        }
+        plainBus.epoch = random.next() & 0xFFFF_FFFF
+        var plain = MC68040()
+        plain.stopsOnIllegalInstruction = false
+        plain.stopsOnAddressError = false
+        func directAddress() -> UInt32 {
+            let low = UInt32(random.below(0x1_0000))
+            switch random.below(14) {
+            case 0: return 0x005A_0000 | low
+            case 1: return 0x00DE_0000 | low
+            case 2: return 0x0000_1000 + UInt32(random.below(0x600))
+            case 3: return 0x0300_0000 | low
+            default: return 0x0012_0000 | low
+            }
+        }
+        for index in 0..<8 { plain[data: index] = UInt32(truncatingIfNeeded: random.next()) }
+        for index in 0..<7 { plain[address: index] = directAddress() }
+        plain.interruptStackPointer = directAddress()
+        plain.userStackPointer = directAddress()
+        plain.statusRegister = [0x2700, 0x0700][random.below(2)] | UInt16(random.below(32))
+        plain.programCounter = 0x1000
+        var compiled = plain, compiledBus = plainBus
+        compiledBus.offersDirect = true
+        var total = 0
+        while total < 500 {
+            let batch = 1 + random.below(40)
+            var done = 0, doneCompiled = 0
+            var thrown: String?, errorCompiled: String?
+            do { try plain.run(memory: &plainBus, instructions: batch, executed: &done) } catch { thrown = "\(error)" }
+            do {
+                try compiled.run(memory: &compiledBus, instructions: batch, executed: &doneCompiled,
+                                 routines: NoHostRoutines(), blocks: blocks)
+            } catch { errorCompiled = "\(error)" }
+            #expect(thrown == errorCompiled && done == doneCompiled, "trial \(trial) after \(total)")
+            if plainBus.needsAttention { stops += 1 }
+            #expect(plainBus.needsAttention == compiledBus.needsAttention)
+            plainBus.needsAttention = false
+            compiledBus.needsAttention = false
+            guard thrown == nil, errorCompiled == nil, done == doneCompiled, compiled == plain else { break }
+            total += done
+        }
+        #expect(compiled == plain, "trial \(trial)")
+        #expect(compiledBus.memory == plainBus.memory, "trial \(trial)")
+        #expect(compiledBus.other == plainBus.other, "trial \(trial)")
+        #expect(compiledBus.log == plainBus.log, "trial \(trial)")
+    }
+    #expect(stops > 50)
+    #expect(blocks.directStores > 1_000, "direct stores: \(blocks.directStores)")
+}
+#endif

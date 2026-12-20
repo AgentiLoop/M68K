@@ -77,8 +77,11 @@ enum MC68040BlockCompiler {
     /// with its PC in the register block; the block then ends at the PC the interpreter left.
     /// Helper 2 answers 0 when it ran the instruction, nonzero when the block must leave
     /// before it.
-    static func assemble(_ words: [UInt16], pc: UInt32, interpreting: Bool = false) -> (code: [UInt32], count: Int, words: Int) {
+    /// With `directAccess`, loads and stores first try the direct memory table inline.
+    static func assemble(_ words: [UInt16], pc: UInt32, interpreting: Bool = false,
+                         directAccess: Bool = false) -> (code: [UInt32], count: Int, words: Int) {
         var asm = ARM64Assembler(block: block)
+        asm.directAccess = directAccess
         var exits: [Exit] = []
         var used = 0, count = 0, address = pc
         let top = asm.label()
@@ -295,8 +298,51 @@ enum MC68040BlockCompiler {
         asm.addReg(register, register, 9)
     }
 
+    /// The direct memory table entry of the logical page of w`address` in x10, and the
+    /// tag that entry must hold, compared with the read (`write` false) or write tag; a
+    /// mismatch, or an access that runs into the next page, branches to `slow`. Leaves the
+    /// offset in the page in w13. (x9–x15 are free: the helper call they stand in for would
+    /// have clobbered them.)
+    private static func directEntry(_ asm: inout ARM64Assembler, address: UInt32, size: Int, write: Bool, slow: Int) {
+        let table = MC68040RegisterBlock.directTableOffset
+        asm.lsrImm(9, address, 12)                                   // w9: logical page
+        asm.emit(0x1200_1400 | 9 << 5 | 10)                          // and w10, w9, #63
+        asm.emit(0x8B00_0000 | 10 << 16 | 5 << 10 | block << 5 | 10) // add x10, x19, x10, lsl #5
+        asm.ldr(11, 10, table + (write ? 4 : 0))
+        asm.ldr(12, block, MC68040RegisterBlock.directTagBiasOffset)
+        asm.emit(0x0B00_0000 | 9 << 16 | 1 << 10 | 12 << 5 | 12)     // add w12, w12, w9, lsl #1
+        asm.cmpReg(11, 12)
+        asm.bCond(ARM64Assembler.ne, slow)
+        asm.emit(0x1200_2C00 | address << 5 | 13)                    // and w13, w`address`, #0xFFF
+        if size > 1 {
+            asm.cmpImm(13, UInt32(0x1000 - size))
+            asm.bCond(ARM64Assembler.hi, slow)
+        }
+        asm.ldrX(14, 10, table + 8)                                  // x14: the page in host memory
+    }
+
     /// Load `size` bytes at w21 into w23; a fault leaves the block before instruction `index`.
+    /// Plain memory the direct table maps is read in place; anything else calls helper 0.
     private static func load(_ asm: inout ARM64Assembler, _ exits: inout [Exit], index: Int, pc: UInt32, size: Int) {
+        guard asm.directAccess else { return loadThroughHelper(&asm, &exits, index: index, pc: pc, size: size) }
+        let slow = asm.label(), done = asm.label()
+        directEntry(&asm, address: 21, size: size, write: false, slow: slow)
+        switch size {
+        case 1: asm.emit(0x3860_6800 | 13 << 16 | 14 << 5 | 23)      // ldrb w23, [x14, x13]
+        case 2:
+            asm.emit(0x7860_6800 | 13 << 16 | 14 << 5 | 23)          // ldrh w23, [x14, x13]
+            asm.emit(0x5AC0_0400 | 23 << 5 | 23)                     // rev16 w23, w23
+        default:
+            asm.emit(0xB860_6800 | 13 << 16 | 14 << 5 | 23)          // ldr w23, [x14, x13]
+            asm.emit(0x5AC0_0800 | 23 << 5 | 23)                     // rev w23, w23
+        }
+        asm.b(done)
+        asm.bind(slow)
+        loadThroughHelper(&asm, &exits, index: index, pc: pc, size: size)
+        asm.bind(done)
+    }
+
+    private static func loadThroughHelper(_ asm: inout ARM64Assembler, _ exits: inout [Exit], index: Int, pc: UInt32, size: Int) {
         asm.movX(0, 20)
         asm.movReg(1, 21)
         asm.movImm(2, UInt32(size) | UInt32(index) << 8)
@@ -312,7 +358,47 @@ enum MC68040BlockCompiler {
     }
 
     /// Store the low `size` bytes of w23 at w22; a fault leaves the block before instruction `index`.
+    /// Plain memory the direct table maps for writing is written in place, its page's counter
+    /// and the count of direct stores advanced, unless the store touches the block's own words
+    /// (which must end the block); anything else calls helper 1.
     private static func store(_ asm: inout ARM64Assembler, _ exits: inout [Exit], index: Int, pc: UInt32, size: Int) {
+        guard asm.directAccess else { return storeThroughHelper(&asm, &exits, index: index, pc: pc, size: size) }
+        let slow = asm.label(), done = asm.label()
+        directEntry(&asm, address: 22, size: size, write: true, slow: slow)
+        // Overlap with [codeLow, codeHigh): w22 + size - 1 - low < high - low + size - 1.
+        asm.ldr(15, block, MC68040RegisterBlock.codeLowOffset)
+        asm.ldr(16, block, MC68040RegisterBlock.codeHighOffset)
+        asm.subReg(16, 16, 15)
+        asm.subReg(15, 22, 15)
+        if size > 1 {
+            asm.addImm(16, 16, UInt32(size - 1))
+            asm.addImm(15, 15, UInt32(size - 1))
+        }
+        asm.cmpReg(15, 16)
+        asm.bCond(ARM64Assembler.cc, slow)
+        switch size {
+        case 1: asm.emit(0x3820_6800 | 13 << 16 | 14 << 5 | 23)      // strb w23, [x14, x13]
+        case 2:
+            asm.emit(0x5AC0_0400 | 23 << 5 | 9)                      // rev16 w9, w23
+            asm.emit(0x7820_6800 | 13 << 16 | 14 << 5 | 9)           // strh w9, [x14, x13]
+        default:
+            asm.emit(0x5AC0_0800 | 23 << 5 | 9)                      // rev w9, w23
+            asm.emit(0xB820_6800 | 13 << 16 | 14 << 5 | 9)           // str w9, [x14, x13]
+        }
+        asm.ldrX(17, 10, MC68040RegisterBlock.directTableOffset + 16)
+        asm.ldr(9, 17, 0)
+        asm.addImm(9, 9, 1)
+        asm.str(9, 17, 0)
+        asm.ldr(9, block, MC68040RegisterBlock.directStoresOffset)
+        asm.addImm(9, 9, 1)
+        asm.str(9, block, MC68040RegisterBlock.directStoresOffset)
+        asm.b(done)
+        asm.bind(slow)
+        storeThroughHelper(&asm, &exits, index: index, pc: pc, size: size)
+        asm.bind(done)
+    }
+
+    private static func storeThroughHelper(_ asm: inout ARM64Assembler, _ exits: inout [Exit], index: Int, pc: UInt32, size: Int) {
         asm.movX(0, 20)
         asm.movReg(1, 22)
         asm.movReg(2, 23)

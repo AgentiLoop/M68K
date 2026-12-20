@@ -14,7 +14,20 @@ public final class MC68040RegisterBlock: @unchecked Sendable {
     public static let helperOffset = 72, helperCount = 8
     /// 16 words compiled code may use for values it is not ready to put in registers yet.
     public static let scratchOffset = helperOffset + helperCount * 8
-    public static let bytes = scratchOffset + 16 * 4
+    /// The running block's first and last-plus-one word addresses (a store there ends it),
+    /// and the stores compiled code made straight into memory.
+    public static let codeLowOffset = scratchOffset + 16 * 4, codeHighOffset = codeLowOffset + 4
+    public static let directStoresOffset = codeLowOffset + 8
+    /// One plus the supervisor bit: what a direct table tag adds to the page number shifted
+    /// left once.
+    public static let directTagBiasOffset = directStoresOffset + 4
+    /// The direct memory table: `directEntries` entries of `directEntryBytes`, indexed by the
+    /// logical 4 KB page's low bits. Each: the read tag and the write tag (32 bits each: the
+    /// logical page number shifted left once, the supervisor bit, plus one; 0 is empty), the
+    /// host address of the page, the address of its counter (or of a dummy one).
+    public static let directTableOffset = (directTagBiasOffset + 4 + 31) / 32 * 32
+    public static let directEntries = 64, directEntryBytes = 32
+    public static let bytes = directTableOffset + directEntries * directEntryBytes
 
     /// 16-byte aligned; never moves.
     public let base: UnsafeMutableRawPointer

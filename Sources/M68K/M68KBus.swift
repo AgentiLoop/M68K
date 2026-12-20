@@ -63,6 +63,33 @@ public protocol M68KBus {
     /// same `MC68040BlockCache` is in use (a new bus with the same cache must not start its
     /// counting over). The default is nil.
     mutating func codeVersion(at address: UInt32) -> UInt64?
+    /// Plain memory compiled code may read and write itself instead of calling the bus (see
+    /// `M68KDirectMemory`), or nil (the default): every access goes through the bus. Asked
+    /// before each run of compiled blocks; the answer must hold until that run returns.
+    mutating func directMemory() -> M68KDirectMemory?
+    /// Told after a run of compiled blocks how many stores it made into `directMemory()`
+    /// itself, which the bus did not see one by one. The default does nothing.
+    mutating func noteDirectStores(_ count: Int)
+}
+
+/// Main memory as compiled code may use it directly: `bytes` bytes, big-endian, at host
+/// address `base`, which are the physical addresses from `physicalStart`. A store there must
+/// have no effect but the bytes stored, the 4 KB page's counter at `pageCounters` advancing
+/// (when the bus keeps them, see `codeVersion`), and the count `noteDirectStores` is told.
+public struct M68KDirectMemory: @unchecked Sendable {
+    public let base: UnsafeMutableRawPointer
+    public let physicalStart: UInt32
+    public let bytes: UInt32
+    /// One counter per 4 KB page from `physicalStart`, or nil.
+    public let pageCounters: UnsafeMutablePointer<UInt32>?
+
+    @inlinable public init(base: UnsafeMutableRawPointer, physicalStart: UInt32, bytes: UInt32,
+                           pageCounters: UnsafeMutablePointer<UInt32>?) {
+        self.base = base
+        self.physicalStart = physicalStart
+        self.bytes = bytes
+        self.pageCounters = pageCounters
+    }
 }
 
 extension M68KBus {
@@ -79,6 +106,8 @@ extension M68KBus {
     @inlinable public var needsAttention: Bool { false }
     @inlinable public mutating func runProgress(_ executed: Int) {}
     @inlinable public mutating func codeVersion(at address: UInt32) -> UInt64? { nil }
+    @inlinable public mutating func directMemory() -> M68KDirectMemory? { nil }
+    @inlinable public mutating func noteDirectStores(_ count: Int) {}
 }
 
 /// Word and long accesses as the 68000 makes them: an odd address is an address error and
